@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#007acc">
+  <title>插件管理 - FuckTheCode</title>
+  <link rel="icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./extensions.css">
+</head>
+<body>
+  <main class="em-shell">
+    <header class="em-head">
+      <div>
+        <a class="em-back" href="./index.html">← 返回入口</a>
+        <h1>插件管理</h1>
+        <p class="em-sub">线上市场安装 + 本地 VSIX 上传。安装后重新打开 VS Code Web 即可生效。</p>
+      </div>
+      <a class="em-open" href="./vscode/index.html">打开 VS Code Web →</a>
+    </header>
+
+    <section class="em-status" id="status">正在初始化…</section>
+
+    <nav class="em-tabs" id="tabs">
+      <button type="button" class="active" data-tab="market">线上市场</button>
+      <button type="button" data-tab="local">本地 VSIX 上传</button>
+      <button type="button" data-tab="installed">已安装 <span class="badge" id="count">0</span></button>
+    </nav>
+
+    <section class="em-panel" id="tab-market">
+      <div class="em-searchbar">
+        <input type="search" id="q" placeholder="搜索插件，例如 prettier / theme / git / hexeditor" autocomplete="off">
+        <button type="button" class="primary" id="searchBtn">搜索</button>
+      </div>
+      <div class="em-chips" id="chips">
+        <button type="button" data-q="theme">主题</button>
+        <button type="button" data-q="prettier">格式化</button>
+        <button type="button" data-q="git">Git</button>
+        <button type="button" data-q="markdown">Markdown</button>
+        <button type="button" data-q="hexeditor">十六进制</button>
+        <button type="button" data-q="web">Web 开发</button>
+      </div>
+      <p class="em-note" id="marketNote"></p>
+      <div class="em-results" id="results"></div>
+    </section>
+
+    <section class="em-panel" id="tab-local" hidden>
+      <div class="em-drop" id="drop">
+        <div class="em-drop-icon">⬆</div>
+        <p>把 <code>.vsix</code> 文件拖到这里，或点击选择文件</p>
+        <input type="file" id="file" accept=".vsix">
+      </div>
+      <p class="em-note">
+        本地来源插件与线上市场走同一套安装流程：浏览器内解包 → 校验 <code>package.json</code> →
+        写入 Cache Storage → 注册为 <code>additionalBuiltinExtensions</code>。
+        只有带 <code>browser</code> 入口，或纯声明式（主题 / 语法 / 片段）的 Web 扩展能在浏览器里运行；
+        纯 Node 扩展（只有 <code>main</code>）可以安装但不会在 Web 宿主中生效。
+      </p>
+    </section>
+
+    <section class="em-panel" id="tab-installed" hidden>
+      <div class="em-results" id="installed"></div>
+      <div class="em-actions">
+        <a class="primary em-btn" href="./vscode/index.html">重新打开 VS Code Web 使扩展生效</a>
+        <button type="button" class="ghost" id="refreshBtn">刷新列表</button>
+      </div>
+      <p class="em-note">扩展文件保存在本浏览器的 Cache Storage 中，离线可用；清除站点数据会一并移除。</p>
+    </section>
+
+    <pre class="em-log" id="log" aria-live="polite"></pre>
+  </main>
+
+  <script src="./extension-manager.js"></script>
+  <script src="./extensions.js"></script>
+</body>
+</html>

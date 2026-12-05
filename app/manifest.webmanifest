@@ -1,0 +1,14 @@
+{
+  "name": "FuckTheCode",
+  "short_name": "FTC",
+  "description": "双模式 Web IDE：远程 code-server 或离线 VS Code Web",
+  "start_url": "./index.html?mode=home",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#1e1e1e",
+  "theme_color": "#007acc",
+  "icons": [
+    { "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

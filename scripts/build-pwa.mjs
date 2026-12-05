@@ -1,0 +1,555 @@
+import { cpSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, rmSync } from 'node:fs';
+import { dirname, join, resolve, relative } from 'node:path';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const ROOT = resolve(__dirname, '..');
+const APP = join(ROOT, 'app');
+const WEB = join(ROOT, 'web');
+const VSCODE = join(WEB, 'vscode');
+const ICONS = join(ROOT, 'icons');
+
+function die(msg) {
+  console.error('[build] ERROR:', msg);
+  process.exit(1);
+}
+
+function walk(dir, base = dir, out = []) {
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    const st = statSync(p);
+    if (st.isDirectory()) walk(p, base, out);
+    else out.push(relative(base, p).replace(/\\/g, '/'));
+  }
+  return out;
+}
+
+function hashFiles(files, base) {
+  const h = createHash('sha256');
+  for (const f of files.sort()) {
+    h.update(f);
+    try { h.update(readFileSync(join(base, f))); } catch (e) { /* 跳过不可读文件 */ }
+  }
+  return h.digest('hex').slice(0, 12);
+}
+
+function decodeHtmlAttr(s) {
+  return s.replace(/&quot;/g, '"').replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+}
+
+function encodeHtmlAttr(s) {
+  return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/'/g, '&#39;');
+}
+
+// 从已注入的 index.html 中剥离本脚本的修改，用于生成干净备份
+function stripInjection(html) {
+  // 移除补丁脚本块
+  html = html.replace(/<script>\s*\(function \(\) \{\s*var meta = document\.getElementById\('vscode-workbench-web-configuration'\);[\s\S]*?\}\)\(\);\s*<\/script>\s*/g, '');
+  // 从 data-settings 中移除 additionalBuiltinExtensions 里 path 以 __FTC_BASE__ 开头的项
+  const re = /(<meta\s+id="vscode-workbench-web-configuration"[^>]*?data-settings=")([^"]*)(")/i;
+  const m = html.match(re);
+  if (m) {
+    try {
+      const cfg = JSON.parse(decodeHtmlAttr(m[2]));
+      if (Array.isArray(cfg.additionalBuiltinExtensions)) {
+        cfg.additionalBuiltinExtensions = cfg.additionalBuiltinExtensions.filter(
+          u => !(u && typeof u.path === 'string' && u.path.startsWith('__FTC_BASE__'))
+        );
+        if (!cfg.additionalBuiltinExtensions.length) delete cfg.additionalBuiltinExtensions;
+        html = html.replace(re, m[1] + encodeHtmlAttr(JSON.stringify(cfg)) + m[3]);
+      }
+    } catch (e) { /* 保持原样 */ }
+  }
+  return html;
+}
+
+console.log('[build] 目标目录:', WEB);
+
+// 用户放置 web 扩展的目录（相对 web/ 根，最终 URL 为 ./extensions/<name>）
+const EXTENSIONS = join(ROOT, 'extensions');
+
+/**
+ * 扫描 web 扩展：只认带 browser 入口的扩展，这正是 web extension host 唯一能跑的类型。
+ * 只扫一层和两层深度（publisher.name 目录布局），避免误扫 node_modules。
+ */
+function scanWebExtensions() {
+  if (!existsSync(EXTENSIONS)) return [];
+  const found = [];
+  const candidates = [];
+  for (const name of readdirSync(EXTENSIONS)) {
+    const p = join(EXTENSIONS, name);
+    if (!statSync(p).isDirectory()) continue;
+    // 支持两种布局：extensions/<ext>/package.json 和 extensions/<publisher>/<ext>/package.json
+    if (existsSync(join(p, 'package.json'))) candidates.push({ dir: name, base: '' });
+    else {
+      for (const sub of readdirSync(p)) {
+        const sp = join(p, sub);
+        if (statSync(sp).isDirectory() && existsSync(join(sp, 'package.json'))) {
+          candidates.push({ dir: sub, base: name + '/' });
+        }
+      }
+    }
+  }
+  for (const c of candidates) {
+    let pkg;
+    try { pkg = JSON.parse(readFileSync(join(EXTENSIONS, c.base, c.dir, 'package.json'), 'utf8')); }
+    catch (e) { console.warn(`[build] 跳过 ${c.base}${c.dir}: package.json 解析失败`); continue; }
+
+    const browser = pkg.browser;
+    const hasMain = !!pkg.main;
+    if (!browser) {
+      // 纯声明式扩展（主题/语法/片段）没有 main 也能在 web 跑
+      const declarativeOnly = !hasMain && !pkg.contributes?.localizations
+        && !pkg.contributes?.debuggers && !pkg.contributes?.terminal
+        && !!pkg.contributes;
+      if (!declarativeOnly) {
+        console.warn(`[build] 跳过 ${pkg.name}: 无 browser 入口且非纯声明式扩展（web 宿主无法运行）`);
+        continue;
+      }
+    } else {
+      const entry = join(EXTENSIONS, c.base, c.dir, browser.endsWith('.js') ? browser : browser + '.js');
+      if (!existsSync(entry)) {
+        console.warn(`[build] 跳过 ${pkg.name}: browser 入口文件不存在: ${entry}`);
+        continue;
+      }
+    }
+    found.push({
+      id: `${pkg.publisher || 'local'}.${pkg.name}`,
+      folder: `${c.base}${c.dir}`,
+      browser: browser || null
+    });
+  }
+  return found;
+}
+
+// 1. 检查 VS Code Web 产物
+if (!existsSync(join(VSCODE, 'index.html'))) {
+  die('缺少 web/vscode/index.html。\n' +
+      '  先编译 VS Code Web 并把产物放入 web/vscode/：\n' +
+      '  git clone https://github.com/microsoft/vscode.git\n' +
+      '  cd vscode && pnpm install && pnpm run compile-web\n' +
+      '  将 out-web/ 下所有文件复制到 ' + VSCODE);
+}
+
+// 2. 清理并重建外壳（保留 web/vscode）
+// 本地静态服务器 / wrangler dev 可能占用 web/ 下的文件（Windows 文件锁），
+// 删不掉时不能让整个构建崩掉：后面的 cpSync / copyFileSync 会直接覆盖同名文件。
+// 否则「开着本地服务执行 npm run deploy」会直接失败。
+mkdirSync(WEB, { recursive: true });
+for (const name of readdirSync(WEB)) {
+  if (name === 'vscode') continue;
+  const p = join(WEB, name);
+  try {
+    if (statSync(p).isDirectory()) rmSync(p, { recursive: true, force: true });
+    else rmSync(p, { force: true });
+  } catch (e) {
+    console.warn(`[build] 清理 ${name} 失败（可能被占用，改为直接覆盖）: ${e.code || e.message}`);
+  }
+}
+
+for (const name of readdirSync(APP)) {
+  const src = join(APP, name);
+  const dst = join(WEB, name);
+  if (statSync(src).isDirectory()) cpSync(src, dst, { recursive: true });
+  else copyFileSync(src, dst);
+}
+
+mkdirSync(join(WEB, 'icons'), { recursive: true });
+for (const name of readdirSync(ICONS)) {
+  if (name.endsWith('.png')) copyFileSync(join(ICONS, name), join(WEB, 'icons', name));
+}
+
+// 3. 复制 web 扩展并注册到 workbench，让纯静态模式下插件可用
+const webExtensions = scanWebExtensions();
+console.log(`[build] 检测到 ${webExtensions.length} 个 web 扩展`);
+
+const wbPath = join(VSCODE, 'index.html');
+const backupPath = join(VSCODE, 'index.original.html');
+// 首次构建保留原始模板，后续重建从它恢复，避免重复注入
+if (!existsSync(backupPath)) {
+  const current = readFileSync(wbPath, 'utf8');
+  writeFileSync(backupPath, stripInjection(current), 'utf8');
+}
+let html = readFileSync(backupPath, 'utf8');
+const configPlaceholder = '{{WORKBENCH_WEB_CONFIGURATION}}';
+
+if (webExtensions.length) {
+  const destRoot = join(WEB, 'extensions');
+  mkdirSync(destRoot, { recursive: true });
+  for (const ext of webExtensions) {
+    cpSync(join(EXTENSIONS, ext.folder), join(destRoot, ext.folder), { recursive: true });
+    console.log(`[build]   + ${ext.id}`);
+  }
+
+  // 用同源 URI 注册为 additionalBuiltinExtensions。
+  // 这是 @vscode/test-web 采用的官方机制，纯静态部署同样有效。
+  // 关键：URI 必须指向真实 origin，所以运行时用 location 填充，不能写死。
+  const extPaths = webExtensions.map(ext => './extensions/' + ext.folder);
+
+  // 直接改 data-settings 里的 JSON，避免依赖脚本执行顺序。
+  const metaRe = /(<meta\s+id="vscode-workbench-web-configuration"[^>]*?data-settings=")([^"]*)(")/i;
+  const m = html.match(metaRe);
+  if (m) {
+    let cfg = {};
+    try { cfg = JSON.parse(decodeHtmlAttr(m[2])); } catch (e) { console.warn('[build] 原配置解析失败，使用空配置'); }
+    // 用占位字符串，运行时脚本会替换成真实 origin
+    cfg.additionalBuiltinExtensions = (cfg.additionalBuiltinExtensions || []).concat(
+      extPaths.map(p => ({ scheme: '__FTC_SCHEME__', authority: '__FTC_HOST__', path: '__FTC_BASE__' + p.slice(1) }))
+    );
+    html = html.replace(metaRe, m[1] + encodeHtmlAttr(JSON.stringify(cfg)) + m[3]);
+  } else if (html.includes(configPlaceholder)) {
+    // 未渲染的模板占位符
+    const cfg = { additionalBuiltinExtensions: extPaths.map(p => ({
+      scheme: '__FTC_SCHEME__', authority: '__FTC_HOST__', path: '__FTC_BASE__' + p.slice(1)
+    })) };
+    html = html.replace(configPlaceholder, encodeHtmlAttr(JSON.stringify(cfg)));
+  } else {
+    console.warn('[build] 未找到 workbench 配置 meta，扩展可能无法注册');
+  }
+}
+
+// 运行时启动补丁：无论有没有静态 web 扩展都要注入。
+// 1) 替换 install-web 留下的 origin 占位符（内置 / 静态扩展）
+// 2) 把「插件管理」页安装的扩展合并进 additionalBuiltinExtensions
+// 必须放在 workbench.js（type=module，解析完后才执行）之前的同步脚本里。
+const patchScript = `<script>
+(function () {
+  var meta = document.getElementById('vscode-workbench-web-configuration');
+  if (!meta) return;
+  var raw = (meta.getAttribute('data-settings') || '')
+    .replace(/__FTC_SCHEME__/g, location.protocol.replace(':', ''))
+    .replace(/__FTC_HOST__/g, location.host)
+    // 内置扩展用 __FTC_BUILTIN_BASE__ 指向 /vscode；用户静态扩展在站点根。
+    .replace(/__FTC_BASE__/g, '');
+
+  // 用户安装的扩展：清单在 localStorage，文件由 Service Worker 从
+  // Cache Storage 的同源虚拟路径 /__ftc_ext__/<id>/... 提供。
+  try {
+    var installed = JSON.parse(localStorage.getItem('ftc.installedExtensions') || '[]');
+    if (installed.length) {
+      var cfg = JSON.parse(raw);
+      cfg.additionalBuiltinExtensions = (cfg.additionalBuiltinExtensions || []).concat(
+        installed.map(function (e) {
+          return {
+            scheme: location.protocol.replace(':', ''),
+            authority: location.host,
+            path: '/__ftc_ext__/' + encodeURIComponent(e.id)
+          };
+        })
+      );
+      raw = JSON.stringify(cfg);
+    }
+  } catch (err) {
+    console.warn('[FTC] 合并用户扩展失败', err);
+  }
+  meta.setAttribute('data-settings', raw);
+})();
+</script>\n`;
+
+const startupRe = /(<script[^>]*>\s*const baseUrl = new URL\(document\.getElementById\('vscode-workbench-web-base-url'\))/;
+if (startupRe.test(html)) {
+  html = html.replace(startupRe, patchScript + '$1');
+} else {
+  // 兜底：插在 </head> 前，此时 meta 已解析，启动脚本尚未执行
+  html = html.replace('</head>', patchScript + '</head>');
+}
+
+// 把内置扩展视图里被禁用的 Install 按钮桥接到项目安装器。
+// web-standalone 在 Web 环境下把扩展标成 install-other-server，原生按钮
+// disabled 且不发下载请求；桥接脚本按 data-extension-id 从 Open VSX 取 VSIX。
+// 同时让 workbench 页面自己注册 SW，避免用户直接打开 /vscode/index.html 时
+// 漏掉 /__ftc_ext__/ 拦截（Cloudflare SPA fallback 会把不存在路径返回 HTML）。
+html = html.replace(/<!-- FTC_GALLERY_BRIDGE_BEGIN -->[\s\S]*?<!-- FTC_GALLERY_BRIDGE_END -->\s*/g, '');
+const bridgeTags = `<!-- FTC_GALLERY_BRIDGE_BEGIN -->
+<script src="/extension-manager.js"></script>
+<script src="/gallery-bridge.js"></script>
+<script>
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(function () {});
+}
+</script>
+<!-- FTC_GALLERY_BRIDGE_END -->
+`;
+html = html.replace('</head>', bridgeTags + '</head>');
+
+writeFileSync(wbPath, html, 'utf8');
+console.log('[build] 已注入 workbench 启动补丁（静态扩展 + 用户安装扩展 + 扩展视图桥接）');
+
+// 4. 复制配置
+copyFileSync(join(ROOT, 'config.json'), join(WEB, 'config.json'));
+
+// 5. 生成 Service Worker
+const shellFiles = walk(WEB, WEB).filter(f => !f.startsWith('vscode/'));
+const extFiles = existsSync(join(WEB, 'extensions')) ? walk(join(WEB, 'extensions'), WEB) : [];
+const vscodeFiles = walk(VSCODE, WEB);
+// 盐值变更会强制生成新缓存版本，用于 SW 逻辑升级后让浏览器更新
+const SW_SALT = 'v18-native-divider-pseudo';
+// 产物清单也参与版本：VS Code 产物更新（含长文件名修复）后必须让浏览器换缓存，
+// 否则离线用户会一直用旧缓存里文件名被截断的资源。
+const version = createHash('sha256')
+  .update(hashFiles(shellFiles, WEB))
+  .update(vscodeFiles.slice().sort().join('\n'))
+  .update(SW_SALT)
+  .digest('hex').slice(0, 8);
+const cacheName = `ftc-${version}`;
+
+console.log(`[build] 外壳文件 ${shellFiles.length} 个，VS Code Web 资源 ${vscodeFiles.length} 个，插件资源 ${extFiles.length} 个`);
+console.log('[build] 缓存版本:', cacheName);
+
+// 预缓存清单：外壳 + 所有 web 插件资源 + 全部主题文件。
+// 主题是按需加载的，不预缓存的话离线切主题会失败。
+// 主题 JSON/字体都很小（总共几百 KB），全量预缓存没负担。
+const extPrecache = extFiles.map(f => './' + f);
+const themePrecache = vscodeFiles.filter(f => {
+  const lower = f.toLowerCase();
+  // 主题配色、图标主题、字体，全部预缓存
+  return (lower.includes('/themes/') || lower.includes('/fileicons/') || lower.includes('/icons/'))
+    && /\.(json|woff2?|ttf|svg|css)$/i.test(f);
+}).map(f => './' + f);
+console.log(`[build] 主题相关预缓存 ${themePrecache.length} 个`);
+
+// 扩展宿主 + JS/TS 语言服务：离线也要能跑 IntelliSense / 诊断 / 跳转。
+// tsserver.web.js、lib.*.d.ts、诊断消息等都在浏览器 worker 里按需加载，
+// 不预缓存的话断网后语言服务会缺文件。
+const langserverPrecache = vscodeFiles.filter(f =>
+  /typescript-language-features\/dist\/browser\//.test(f) && /\.(js|json|d\.ts)$/.test(f)
+).map(f => './' + f);
+// 扩展宿主 iframe 的 URL 带随机 salt / vscodeWebWorkerExtHostId，
+// 靠 SW 的 ignoreSearch 命中这里不带 query 的缓存条目。
+const extHostPrecache = [
+  './vscode/out/vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html',
+  './vscode/out/vs/workbench/api/worker/extensionHostWorkerMain.js',
+  './vscode/out/vs/workbench/services/textMate/browser/backgroundTokenization/worker/textMateTokenizationWorker.workerMain.js'
+].filter(f => existsSync(join(WEB, f.slice(2))));
+console.log(`[build] 语言服务预缓存 ${langserverPrecache.length} 个，扩展宿主 ${extHostPrecache.length} 个`);
+
+const PRECACHE = [
+  './',
+  './index.html',
+  './app.js',
+  './styles.css',
+  './config.json',
+  './manifest.webmanifest',
+  // 插件管理页：线上市场搜索 / 本地 VSIX 上传 / 已安装管理
+  './extensions.html',
+  './extensions.css',
+  './extensions.js',
+  './extension-manager.js',
+  './gallery-bridge.js',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './vscode/index.html',
+  ...extPrecache,
+  ...themePrecache,
+  ...langserverPrecache,
+  ...extHostPrecache
+].filter((f, i, a) => a.indexOf(f) === i); // 去重
+
+// 读取市场列表（install-web 生成），供 SW 做故障转移
+const galleriesPath = join(WEB, 'vscode', 'galleries.json');
+const galleries = existsSync(galleriesPath)
+  ? JSON.parse(readFileSync(galleriesPath, 'utf8'))
+  : [];
+console.log(`[build] SW 市场源: ${galleries.map(g => g.id || g.serviceUrl).join(' → ') || '无'}`);
+
+const sw = `/* 由 scripts/build-pwa.mjs 生成，勿手改。版本 ${version} */
+const CACHE = '${cacheName}';
+// 用户安装的扩展文件存在独立的 Cache Storage，不随 SW 版本升级被清理。
+const USER_EXT_CACHE = 'ftc-user-ext-v1';
+const USER_EXT_PREFIX = '/__ftc_ext__/';
+const PRECACHE = ${JSON.stringify(PRECACHE, null, 2)};
+
+// 插件市场故障转移链：按顺序尝试，前一个失败就用下一个
+const GALLERIES = ${JSON.stringify(galleries, null, 2)};
+const PRIMARY_SERVICE = GALLERIES.length ? GALLERIES[0].serviceUrl.replace(/\\/$/, '') : '';
+
+// 不同源的远程 code-server 不拦截，交给浏览器默认行为
+function isSameOrigin(url) {
+  return new URL(url, self.location.href).origin === self.location.origin;
+}
+
+// 分批预缓存。线上 953 个资源如果一次性 cache.addAll，并发排队会让
+// install 卡住几十秒，SW 一直停在 installing、页面无人接管，用户扩展的
+// /__ftc_ext__/ 虚拟路径也就没人拦截（Cloudflare 的 SPA fallback 会把
+// 它返回成 index.html）。所以先激活接管，再后台慢慢缓存。
+async function precache() {
+  const cache = await caches.open(CACHE);
+  for (let i = 0; i < PRECACHE.length; i += 40) {
+    const batch = PRECACHE.slice(i, i + 40);
+    await Promise.allSettled(batch.map(async u => {
+      const url = new URL(u, self.location.href).href;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 15000);
+      try {
+        const res = await fetch(url, { cache: 'no-store', signal: ctrl.signal });
+        if (res.ok) await cache.put(url, res);
+      } catch (e) { /* 单个资源失败不影响其它资源 */ }
+      finally { clearTimeout(timer); }
+    }));
+  }
+  console.log('[FTC SW] 预缓存完成:', PRECACHE.length);
+}
+
+self.addEventListener('install', event => {
+  // 只等 skipWaiting：install 立即结束，SW 马上 activate 并 claim 页面。
+  event.waitUntil(self.skipWaiting());
+});
+
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    // 先接管页面，让 fetch 拦截（尤其 /__ftc_ext__/）立即生效
+    await self.clients.claim();
+    const keys = await caches.keys();
+    // ftc-user-ext-v1 存的是用户安装的扩展，必须跨 SW 版本保留
+    await Promise.all(keys.filter(k => k !== CACHE && k !== USER_EXT_CACHE).map(k => caches.delete(k)));
+    try { await precache(); } catch (err) { console.warn('[FTC SW] 预缓存失败:', err); }
+  })());
+});
+
+// Stale-while-revalidate：命中缓存立即返回，后台更新。
+// 首次访问过的资源（含 web 插件文件）离线可用，联网时又能逐步拿到新版。
+self.addEventListener('fetch', event => {
+  const req = event.request;
+  const url = new URL(req.url);
+
+  // 插件市场故障转移：拦截发往主源的 POST 查询，失败时依次尝试备源。
+  // VS Code 原生只支持单个 gallery，这里在请求层实现多源回退。
+  if (req.method === 'POST' && PRIMARY_SERVICE
+      && url.href.startsWith(PRIMARY_SERVICE)
+      && url.pathname.endsWith('/extensionquery')) {
+    event.respondWith((async () => {
+      const body = await req.text();
+      for (let i = 0; i < GALLERIES.length; i++) {
+        const g = GALLERIES[i];
+        try {
+          const res = await fetch(g.serviceUrl + '/extensionquery', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json;api-version=7.2-preview.1' },
+            body: body
+          });
+          if (res.ok) {
+            console.log('[FTC SW] gallery 命中:', g.id || g.serviceUrl, res.status);
+            return res;
+          }
+          console.warn('[FTC SW] gallery 失败:', g.id || g.serviceUrl, res.status);
+        } catch (e) {
+          console.warn('[FTC SW] gallery 异常:', g.id || g.serviceUrl, e.message);
+        }
+      }
+      // 所有源都失败，返回空结果（格式符合 gallery API，VS Code 不会崩）
+      return new Response(JSON.stringify({ results: [{ extensions: [], resultMetadata: [] }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    })());
+    return;
+  }
+
+  if (req.method !== 'GET') return;
+
+  // 用户安装的扩展：文件由「插件管理」页写进 ftc-user-ext-v1，
+  // 这里用同源虚拟路径 /__ftc_ext__/... 提供给 WebWorker 扩展宿主。
+  // 必须放在静态资源策略之前——服务器上并不存在这些真实文件。
+  if (url.pathname.indexOf(USER_EXT_PREFIX) === 0) {
+    event.respondWith((async () => {
+      const c = await caches.open(USER_EXT_CACHE);
+      let hit = await c.match(url.href, { ignoreSearch: true });
+      if (!hit) hit = await c.match(url.pathname, { ignoreSearch: true });
+      if (hit) return hit;
+      // package.nls.json 是可选的本地化文件，缺失时返回空对象，
+      // 避免 VS Code 反复报 "Unexpected token '<'"（SPA fallback HTML）
+      if (/package\.nls(\.\w+)?\.json$/i.test(url.pathname)) {
+        return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('Not Found (FTC user extension)', { status: 404 });
+    })());
+    return;
+  }
+
+  // 远程 code-server 是不同源，不拦截；同源请求才走离线缓存
+  if (!isSameOrigin(url)) return;
+
+  // 导航请求：网络优先，断网才回退缓存。
+  // 重要：联网时不能用 caches.match 的缓存 HTML 直接作为导航响应——实测会让
+  // VS Code Web 的扩展宿主 / tsserver 语言服务失效（缓存响应虽然头与内容一致，
+  // 但由 SW 从 Cache API 提供时 Chrome 的跨源隔离上下文不同，tsserver 不出诊断）。
+  // 网络优先既保证联网 PWA 的 IntelliSense 可用，断网时又仍能打开页面。
+  if (req.mode === 'navigate') {
+    const vscodePath = new URL('./vscode/', self.location.href).pathname;
+    const target = url.pathname.startsWith(vscodePath) ? './vscode/index.html' : './index.html';
+    event.respondWith(
+      fetch(req).then(res => {
+        if (res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE).then(c => c.put(target, copy));
+        }
+        return res;
+      }).catch(async () => {
+        // 先按请求 URL 精确回退（插件管理页等已预缓存的页面可离线打开），
+        // 再回退到入口文档。
+        const exact = await caches.match(req, { ignoreSearch: true });
+        if (exact) return exact;
+        return (await caches.match(target)) || Response.error();
+      })
+    );
+    return;
+  }
+
+  // 静态资源：stale-while-revalidate（精确匹配，按请求 URL 缓存）
+  event.respondWith(
+    caches.match(req).then(async hit => {
+      // 之前可能误缓存了 Cloudflare SPA fallback 的 HTML，视为无效命中
+      if (hit) {
+        const hct = (hit.headers.get('content-type') || '').toLowerCase();
+        if (hct.indexOf('text/html') >= 0 && !url.pathname.toLowerCase().endsWith('.html')) hit = null;
+      }
+      const network = fetch(req).then(async res => {
+        // package.nls.json 是可选本地化文件：本地服务器返回 404，Cloudflare
+        // SPA fallback 返回 index.html，两者都会让 VS Code 反复打日志 / 报解析错。
+        // 统一兜成 {}；真实存在的本地化文件（200 + json）仍正常返回并缓存。
+        // 用 [.] / 字符类写法，避免模板字符串把正则里的反斜杠吞掉。
+        if (/package[.]nls([.][a-z0-9_-]+)?[.]json$/i.test(url.pathname)) {
+          const nct = (res.headers.get('content-type') || '').toLowerCase();
+          if (!res.ok || nct.indexOf('text/html') >= 0) {
+            return new Response('{}', {
+              status: 200, headers: { 'Content-Type': 'application/json' }
+            });
+          }
+        }
+        if (res.ok && res.type === 'basic') {
+          // Cloudflare 的 not_found_handling: single-page-application 会把
+          // 不存在的路径返回 index.html（200 text/html），本地服务器则是 404。
+          // VS Code 会把这些 HTML 当 package.nls.json / JS 解析，报
+          // "Unexpected token '<'"。对非 .html 资源转成 404，恢复本地行为。
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (ct.indexOf('text/html') >= 0 && !/\\.html?$/i.test(url.pathname)) {
+            // package.nls.json 是可选本地化文件，缺失时返回空对象，
+            // 避免 VS Code 反复报 "Unexpected token '<'"
+            if (/package\.nls(\.\w+)?\.json$/i.test(url.pathname)) {
+              return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
+            return new Response('Not Found (SPA fallback)', { status: 404 });
+          }
+          const copy = res.clone();
+          caches.open(CACHE).then(c => c.put(req, copy));
+        }
+        return res;
+      }).catch(() => hit || Response.error());
+      return hit || network;
+    })
+  );
+});
+`;
+
+writeFileSync(join(WEB, 'sw.js'), sw, 'utf8');
+
+// 5. 统计
+const totalSize = vscodeFiles.reduce((sum, f) => {
+  try { return sum + statSync(join(WEB, f)).size; } catch (e) { return sum; }
+}, 0);
+console.log(`[build] VS Code Web 产物大小: ${(totalSize / 1024 / 1024).toFixed(1)} MB`);
+console.log('[build] 完成。静态托管 web/ 目录即可。');
+console.log('[build] 本地预览: npx serve web --listen 8080 （需 HTTPS 或 localhost 才能注册 SW）');

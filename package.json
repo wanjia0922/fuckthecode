@@ -1,0 +1,22 @@
+{
+  "name": "fuckthecode",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build-all.mjs",
+    "serve": "node scripts/serve.mjs",
+    "deploy": "node scripts/deploy.mjs",
+    "deploy:probe": "node scripts/deploy.mjs --probe",
+    "cf:dev": "wrangler dev --port 30081 --local",
+    "cf:login": "wrangler login",
+    "cf:login:device": "wrangler login --device",
+    "cf:whoami": "wrangler whoami",
+    "verify:extensions": "node scripts/verify-extension-install.cjs",
+    "verify:gallery": "node scripts/verify-gallery-bridge.cjs",
+    "verify:ui": "node scripts/verify-extension-ui.cjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.0"
+  }
+}

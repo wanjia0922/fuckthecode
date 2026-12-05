@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#007acc">
+  <meta name="description" content="双模式 Web IDE：配置远程地址走 code-server，否则用本地 VS Code Web 离线开发。">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+  <title>FuckTheCode - Web IDE</title>
+</head>
+<body>
+  <main class="shell">
+    <header class="head">
+      <div class="logo">&gt;_</div>
+      <div>
+        <h1>FuckTheCode</h1>
+        <p class="sub">一个入口，两种模式</p>
+      </div>
+    </header>
+
+    <section class="status" id="status">
+      <span class="dot" id="statusDot"></span>
+      <span id="statusText">正在检测配置…</span>
+    </section>
+
+    <div class="cards">
+      <button class="card" id="remoteCard" type="button">
+        <div class="card-tag">模式 A · 远程</div>
+        <h2>code-server</h2>
+        <p>连接远程服务器。完整终端、插件宿主、编译环境都在服务端。</p>
+        <div class="card-foot" id="remoteFoot">未配置远程地址</div>
+      </button>
+
+      <button class="card" id="offlineCard" type="button">
+        <div class="card-tag">模式 B · 离线</div>
+        <h2>VS Code Web</h2>
+        <p>浏览器内运行。Service Worker 缓存后断网可用，文件存本地。</p>
+        <div class="card-foot" id="offlineFoot">检查本地资源中…</div>
+      </button>
+    </div>
+
+    <a class="card wide" href="./extensions.html">
+      <div class="card-tag">扩展 · 线上市场 / 本地 VSIX</div>
+      <h2>插件管理</h2>
+      <p>从 Open VSX 在线搜索并安装浏览器端插件，或上传本地 .vsix 文件。安装后重新打开 VS Code Web 即可运行。</p>
+      <div class="card-foot" id="extFoot">进入插件管理 →</div>
+    </a>
+
+    <section class="settings">
+      <button class="settings-toggle" id="settingsToggle" type="button" aria-expanded="false">
+        配置远程地址 <span id="settingsArrow">▾</span>
+      </button>
+      <form class="settings-body" id="settingsForm" hidden>
+        <label>
+          <span>远程 code-server 地址</span>
+          <input type="url" id="remoteUrl" placeholder="https://code.example.com" autocomplete="off">
+        </label>
+        <label>
+          <span>连接 token（可选，存本地）</span>
+          <input type="password" id="remoteToken" placeholder="留空则使用密码登录" autocomplete="off">
+        </label>
+        <p class="hint">未填地址时始终走离线模式。token 只保存在此浏览器，不写进配置文件。</p>
+        <div class="actions">
+          <button type="submit" class="primary">保存并应用</button>
+          <button type="button" id="clearRemote" class="ghost">清除远程配置</button>
+        </div>
+      </form>
+    </section>
+
+    <footer>
+      <span id="swState">Service Worker: 检测中</span>
+      <span class="sep">·</span>
+      <button type="button" id="reloadBtn" class="linkbtn">重新检测</button>
+    </footer>
+  </main>
+  <script src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+{
+  "baseUrl": "https://vs.toolcode.site",
+  "_note": "自定义域名。留空时 deploy.mjs 会通过 Cloudflare API 自动探测 https://<worker-name>.<subdomain>.workers.dev 并写回此文件。换域名后重新运行 npm run deploy（脚本会用新域名重建产物，因为资源 URL 是构建时写死的）。"
+}

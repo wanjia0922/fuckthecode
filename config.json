@@ -1,0 +1,47 @@
+{
+  "remote": {
+    "enabled": false,
+    "url": "",
+    "token": "",
+    "label": "My remote code-server"
+  },
+  "offline": {
+    "enabled": true,
+    "entry": "./vscode/index.html"
+  },
+  "pwa": {
+    "name": "FuckTheCode",
+    "shortName": "FTC",
+    "themeColor": "#007acc",
+    "backgroundColor": "#1e1e1e"
+  },
+  "galleries": [
+    {
+      "id": "microsoft",
+      "name": "Microsoft Marketplace",
+      "nlsBaseUrl": "https://www.vscode-unpkg.net/_lp/",
+      "serviceUrl": "https://marketplace.visualstudio.com/_apis/public/gallery",
+      "itemUrl": "https://marketplace.visualstudio.com/items",
+      "publisherUrl": "https://marketplace.visualstudio.com/publishers",
+      "resourceUrlTemplate": "https://{publisher}.vscode-unpkg.net/{publisher}/{name}/{version}/{path}",
+      "extensionUrlTemplate": "https://www.vscode-unpkg.net/_gallery/{publisher}/{name}/latest",
+      "controlUrl": "https://main.vscode-cdn.net/extensions/marketplace.json",
+      "mcpUrl": "https://main.vscode-cdn.net/mcp/servers.json"
+    },
+    {
+      "id": "openvsx",
+      "name": "Open VSX",
+      "serviceUrl": "https://open-vsx.org/vscode/gallery",
+      "itemUrl": "https://open-vsx.org/vscode/item",
+      "resourceUrlTemplate": "https://open-vsx.org/vscode/unpkg/{publisher}/{name}/{version}/{path}",
+      "extensionUrlTemplate": "https://open-vsx.org/vscode/gallery/{publisher}/{name}/latest"
+    }
+  ],
+  "extensionMarketplace": {
+    "name": "Open VSX",
+    "searchUrl": "https://open-vsx.org/api/-/search",
+    "apiBase": "https://open-vsx.org/api",
+    "itemUrlTemplate": "https://open-vsx.org/extension/{namespace}/{name}",
+    "note": "浏览器可直连的 REST 搜索 + VSIX 下载端点（CORS 放行 *）"
+  }
+}

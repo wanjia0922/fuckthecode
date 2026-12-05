@@ -1,0 +1,18 @@
+# 用 Caddy 反代 code-server 并自动申请 HTTPS 证书
+# 用法：caddy run --config Caddyfile.example
+# 把 code.example.com 换成你自己的域名
+
+code.example.com {
+    encode gzip
+
+    # code-server 的终端和文件操作依赖 WebSocket
+    reverse_proxy 127.0.0.1:8080 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+    }
+
+    # 可选：基本认证（在 code-server 自带的密码登录之上再加一层）
+    # basicauth {
+    #     USER HASHED_PASSWORD
+    # }
+}

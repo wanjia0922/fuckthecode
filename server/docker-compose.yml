@@ -1,0 +1,17 @@
+services:
+  code-server:
+    image: codercom/code-server:latest
+    container_name: ftc-code-server
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      - PPASSWORD=change-me-before-exposing
+      - TZ=Asia/Shanghai
+    volumes:
+      - ./workspace:/home/coder/project
+      - ./config:/home/coder/.config/code-server
+    command:
+      - --auth=password
+      - --bind-addr=0.0.0.0:8080
+      - /home/coder/project

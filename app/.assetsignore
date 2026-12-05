@@ -1,0 +1,5 @@
+# 格式同 .gitignore，路径相对 web/ 根。这些文件不上传到 Cloudflare。
+vscode/index.original.html
+*.log
+.DS_Store
+Thumbs.db

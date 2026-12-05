@@ -1,0 +1,135 @@
+/* 插件管理页样式：沿用 app/styles.css 的深色变量，覆盖其居中布局 */
+body {
+  display: block;
+  padding: 0;
+  min-height: 100vh;
+}
+
+.em-shell { max-width: 920px; margin: 0 auto; padding: 28px 24px 48px; }
+[hidden] { display: none !important; }
+
+.em-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 20px; flex-wrap: wrap; margin-bottom: 20px;
+}
+.em-head h1 { font-size: 22px; margin: 12px 0 6px; }
+.em-sub { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.em-back { color: var(--accent); text-decoration: none; font-size: 12px; }
+.em-back:hover { text-decoration: underline; }
+.em-open, .em-btn {
+  display: inline-block; padding: 10px 16px; border-radius: 6px;
+  background: var(--accent); color: #fff; text-decoration: none;
+  font-size: 13px; border: 1px solid var(--accent); cursor: pointer;
+}
+.em-open:hover, .em-btn:hover { background: var(--accent-hover); }
+
+.em-status {
+  padding: 10px 14px; margin-bottom: 18px; font-size: 12px; line-height: 1.7;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  color: var(--muted);
+}
+.em-status b { color: var(--ok); font-weight: 500; }
+.em-status .warn { color: var(--warn); }
+
+.em-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 20px; }
+.em-tabs button {
+  background: none; border: 0; border-bottom: 2px solid transparent;
+  color: var(--muted); padding: 10px 18px; font: 500 13px/1 inherit;
+  cursor: pointer; margin-bottom: -1px;
+}
+.em-tabs button:hover { color: var(--text); }
+.em-tabs button.active { color: var(--accent); border-bottom-color: var(--accent); }
+.badge {
+  display: inline-block; min-width: 18px; padding: 1px 5px; margin-left: 4px;
+  background: var(--surface-2); border-radius: 9px; font-size: 11px; color: var(--text);
+}
+
+.em-searchbar { display: flex; gap: 10px; }
+.em-searchbar input {
+  flex: 1; min-width: 0; padding: 10px 12px; border-radius: 6px;
+  background: var(--bg); border: 1px solid var(--border); color: var(--text);
+  font: 13px ui-monospace, Consolas, monospace;
+}
+.em-searchbar input:focus { outline: none; border-color: var(--accent); }
+.em-searchbar .primary { flex: none; }
+button.primary {
+  padding: 9px 18px; border-radius: 6px; font-size: 13px; cursor: pointer;
+  font-family: inherit; background: var(--accent); border: 1px solid var(--accent); color: #fff;
+}
+button.primary:hover { background: var(--accent-hover); }
+button.primary:disabled { opacity: .5; cursor: not-allowed; }
+button.ghost {
+  padding: 9px 16px; border-radius: 6px; font-size: 13px; cursor: pointer;
+  font-family: inherit; background: none; border: 1px solid var(--border); color: var(--text);
+}
+button.ghost:hover { border-color: var(--accent); }
+
+.em-chips { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 4px; }
+.em-chips button {
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
+  border-radius: 14px; padding: 5px 12px; font-size: 12px; cursor: pointer; font-family: inherit;
+}
+.em-chips button:hover { border-color: var(--accent); color: var(--text); }
+
+.em-note { color: var(--muted); font-size: 12px; line-height: 1.7; margin: 12px 0 16px; }
+.em-note code {
+  background: var(--surface-2); padding: 1px 5px; border-radius: 4px;
+  font: 12px ui-monospace, Consolas, monospace;
+}
+
+.em-results { display: grid; gap: 10px; }
+.em-empty { color: var(--muted); font-size: 13px; padding: 24px; text-align: center; }
+
+.em-item {
+  display: flex; gap: 14px; align-items: flex-start; padding: 14px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+}
+.em-item-icon-wrap { position: relative; width: 42px; height: 42px; flex: none; }
+.em-item-icon {
+  width: 42px; height: 42px; border-radius: 8px;
+  background: var(--surface-2); object-fit: contain;
+}
+.em-item-icon-fb {
+  display: flex; align-items: center; justify-content: center;
+  color: var(--accent); font-size: 18px; font-weight: 600;
+  border: 1px solid var(--border);
+}
+.em-item-icon-img { position: absolute; inset: 0; }
+.em-item-body { flex: 1; min-width: 0; }
+.em-item-title { font-size: 14px; font-weight: 500; color: var(--text); }
+.em-item-title .ver { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 8px; }
+.em-item-id { color: var(--accent); font: 11px ui-monospace, Consolas, monospace; margin-top: 3px; }
+.em-item-desc {
+  color: var(--muted); font-size: 12px; line-height: 1.6; margin-top: 6px;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.em-item-meta { margin-top: 6px; font-size: 11px; }
+.em-tag-ok { color: var(--ok); }
+.em-tag-warn { color: var(--warn); }
+.em-item-actions { display: flex; flex-direction: column; gap: 6px; flex: none; align-items: stretch; }
+.em-item-actions button { padding: 7px 14px; font-size: 12px; white-space: nowrap; }
+.em-link { color: var(--muted); font-size: 12px; text-decoration: none; text-align: center; }
+.em-link:hover { color: var(--text); text-decoration: underline; }
+
+.em-drop {
+  border: 2px dashed var(--border); border-radius: 12px; padding: 40px 20px;
+  text-align: center; background: var(--surface); transition: border-color .15s, background .15s;
+}
+.em-drop.drag { border-color: var(--accent); background: var(--surface-2); }
+.em-drop-icon { font-size: 30px; color: var(--accent); }
+.em-drop p { color: var(--muted); font-size: 13px; margin: 10px 0 16px; }
+.em-drop code { background: var(--surface-2); padding: 2px 6px; border-radius: 4px; }
+.em-drop input { font-size: 12px; color: var(--muted); }
+
+.em-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
+
+.em-log {
+  margin-top: 24px; padding: 12px 14px; max-height: 220px; overflow: auto;
+  background: #111; border: 1px solid var(--border); border-radius: 8px;
+  color: #b5b5b5; font: 11px/1.7 ui-monospace, Consolas, monospace;
+  white-space: pre-wrap; word-break: break-all;
+}
+.em-log:empty { display: none; }
+.em-log .ok { color: var(--ok); }
+.em-log .err { color: #f48771; }
+.em-log .warn { color: var(--warn); }

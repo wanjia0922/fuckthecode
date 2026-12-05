@@ -1,0 +1,15 @@
+{
+  "name": "hello-world",
+  "displayName": "FTC Hello World (sample web extension)",
+  "description": "示例：验证 PWA 离线模式能加载并运行 web 扩展",
+  "version": "1.0.0",
+  "publisher": "ftc-sample",
+  "engines": { "vscode": "^1.80.0" },
+  "browser": "./dist/web/extension.js",
+  "activationEvents": ["onCommand:ftc.helloWorld"],
+  "contributes": {
+    "commands": [
+      { "command": "ftc.helloWorld", "title": "FTC: Say Hello (sample web extension)" }
+    ]
+  }
+}

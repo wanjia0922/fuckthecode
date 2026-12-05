@@ -1,0 +1,15 @@
+node_modules/
+.env
+.dev.vars
+.wrangler/
+*.log
+.DS_Store
+Thumbs.db
+
+# 构建产物（约 198MB）由 npm run build / GitHub Actions 生成，绝不入库。
+# web/ 里的 index.html、sw.js、_headers、vscode/ 全部是构建输出；
+# 源文件在 app/、scripts/、extensions/、icons/。
+# 只排除仓库根的构建产物目录；不要写成 web/，否则会连
+# extensions/hello-world/dist/web/ 里的示例扩展源码一起排掉。
+/web/
+*.tar.gz

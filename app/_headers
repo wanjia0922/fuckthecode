@@ -1,0 +1,8 @@
+# Cloudflare Workers Static Assets 响应头。
+# 由 app/_headers 复制到 web/_headers，Workers 会自动解析且不把它当静态文件提供。
+# VS Code Web 扩展宿主 / tsserver 需要 crossOriginIsolated，这三个头缺一不可。
+/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: credentialless
+  Cross-Origin-Resource-Policy: same-origin
+  X-Content-Type-Options: nosniff

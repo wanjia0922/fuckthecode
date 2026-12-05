@@ -1,0 +1,20 @@
+const { chromium } = require('playwright');
+(async () => {
+  const b = await chromium.launch({ channel: 'msedge', headless: true });
+  const ctx = await b.newContext();
+  const p = await ctx.newPage();
+  const reqs = [];
+  p.on('request', r => { if (r.url().includes('extensionquery')) reqs.push(r.url()); });
+  p.on('console', m => { if (m.text().includes('[FTC SW]')) console.log('SW:', m.text()); });
+  await p.goto((process.env.FTC_BASE_ORIGIN || 'http://127.0.0.1:30080') + '/', { waitUntil: 'networkidle' });
+  await p.locator('#offlineCard').click();
+  await p.waitForURL('**/vscode/index.html');
+  await p.waitForTimeout(12000);
+  await p.keyboard.press('Control+Shift+X');
+  await p.waitForTimeout(8000);
+  console.log('extensionquery requests:', reqs.length);
+  reqs.slice(0,5).forEach(u => console.log(' ', u.slice(0,100)));
+  const body = await p.evaluate(() => (document.body.innerText || '').slice(0, 300));
+  console.log('has extension list:', /Install|Popular|Search Extensions/.test(body));
+  await b.close();
+})().catch(e => { console.error('FATAL', e.message); process.exit(1); });

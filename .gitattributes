@@ -1,0 +1,14 @@
+# 统一 LF：CI 在 ubuntu-latest 上执行 .yml 里的 shell 片段，
+# CRLF 会让 `run: |` 里的脚本带 \r 而报奇怪的语法错。
+* text=auto eol=lf
+
+# 二进制资源不做换行转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.vsix binary
