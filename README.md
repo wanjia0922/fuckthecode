@@ -334,7 +334,7 @@ VS Code Web: https://vs.toolcode.site/vscode/index.html
 
 ### GitHub Actions 自动构建部署（推荐）
 
-代码与构建统一走 GitHub：**本地只改源码并 push，流水线负责生成产物并更新 Cloudflare**。`web/`（约 198MB 构建产物）已在 `.gitignore` 排除，绝不入库。
+代码与构建统一走 GitHub：**本地只改源码并 push，需要上线时手动触发流水线生成产物并更新 Cloudflare**。`web/`（约 198MB 构建产物）已在 `.gitignore` 排除，绝不入库。
 
 **首次配置（一次性）**
 
@@ -352,9 +352,9 @@ VS Code Web: https://vs.toolcode.site/vscode/index.html
 
 **触发方式**
 
-- `git push origin main` → 自动构建并部署（`.github/workflows/deploy.yml`）。
-- GitHub 仓库 **Actions → Build & Deploy to Cloudflare → Run workflow** 手动触发。
-- 并发部署排队（`concurrency` group），不会两个 push 同时上传同一 Worker。
+- **仅手动触发**：GitHub 仓库 **Actions → Build & Deploy to Cloudflare → Run workflow**。`git push origin main` 只更新代码，**不会**自动部署。
+- 并发部署排队（`concurrency` group），不会两个手动触发同时上传同一 Worker。
+- 改完代码后需要上线时，手动跑一次流水线；或告诉我，我帮你触发。
 
 **流水线做什么**
 
@@ -369,6 +369,8 @@ actions/checkout → setup-node 22 → npm ci → 校验 secrets → npm run dep
 ```bash
 # 改源码：app/、scripts/、extensions/、icons/、配置
 git add -A && git commit -m "..." && git push
+# 仅更新代码，不会自动部署
+# 需要上线时：Actions → Build & Deploy to Cloudflare → Run workflow
 # 到 Actions 页面看日志，成功后线上已更新
 ```
 
