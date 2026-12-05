@@ -12,4 +12,5 @@ Thumbs.db
 # 只排除仓库根的构建产物目录；不要写成 web/，否则会连
 # extensions/hello-world/dist/web/ 里的示例扩展源码一起排掉。
 /web/
+/dist/
 *.tar.gz

@@ -49,6 +49,19 @@ fuckTheCode/
 
 ## 快速开始
 
+### 下载本地部署包（最省事）
+
+不想装 Node、不想构建、不想部署 Cloudflare？直接下载 GitHub Releases 里的本地包：
+
+1. 打开 https://github.com/wanjia0922/fuckthecode/releases
+2. 下载 `fuckthecode-local-v<版本>.zip`（Windows）或 `.tar.gz`（macOS/Linux）
+3. 解压后：
+   - **Windows**：双击 `start.bat`
+   - **macOS/Linux**：`chmod +x start.sh && ./start.sh`
+4. 浏览器打开 http://127.0.0.1:30080/
+
+包里已含完整 VS Code Web 产物和全部补丁，解压即用。需要一个运行时（Node.js 18+ 或 Python 3.8+，二选一，无需 npm install）。详见包内 `README.txt`。
+
 ### 一键构建
 
 ```bash
@@ -504,6 +517,32 @@ node scripts/build-pwa.mjs    # 单独重打包（不重新下载 VS Code）
 
 1. **File System Access API**：`File > Open Folder` 选本地目录，直接读写磁盘（Chrome/Edge 支持最好）。
 2. **浏览器沙箱**：不授权目录时文件存在 IndexedDB，清浏览器数据会丢。重要代码别只放这里。
+
+## 发布本地部署包（GitHub Releases）
+
+本地包供「下载解压即用」的场景，不依赖 Cloudflare。产物里的资源 URL 写死为 `http://127.0.0.1:30080/vscode`，所以必须单独构建，不能复用 Cloudflare 版本。
+
+**自动生成（推荐）**
+
+- `git tag v1.1.0 && git push origin v1.1.0` → 触发 `.github/workflows/release.yml`，构建本地产物并发布 Release，附带 `.tar.gz`、`.zip` 和 `SHA256SUMS.txt`。
+- 或 Actions → Release Local Package → Run workflow，手动填版本号。
+
+流水线不需要任何额外 secret，用内置的 `GITHUB_TOKEN` 发布。
+
+**本地手动打包**
+
+```bash
+npm run build                              # 必须本地 URL 基准（默认即 30080）
+FTC_RELEASE_VERSION=1.1.0 npm run pack     # 输出到 dist/
+```
+
+产出 `dist/fuckthecode-local-v1.1.0.tar.gz` 和 `.zip`。手动上传：
+
+```bash
+gh release create v1.1.0 dist/fuckthecode-local-v1.1.0.* --generate-notes
+```
+
+包结构见 `release/README.txt`。启动时优先用 Node.js，没有则回退 Python，两者都零外部依赖。
 
 ## 验证脚本
 

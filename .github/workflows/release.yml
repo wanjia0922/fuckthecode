@@ -1,0 +1,81 @@
+# 构建并发布 GitHub Releases 本地部署包。
+#
+# 触发：push tag v*（如 v1.1.0），或手动 workflow_dispatch。
+# 产物：dist/fuckthecode-local-v<version>.tar.gz 与 .zip，包含完整 web/ 与启动器。
+# 下载解压后双击 start.bat（Windows）或运行 ./start.sh（macOS/Linux）即可。
+
+name: Release Local Package
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（不带 v，如 1.1.0）'
+        required: true
+        default: '1.1.0'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-package
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - run: npm ci
+
+      - name: 确定版本号
+        id: ver
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            V="${{ github.event.inputs.version }}"
+          else
+            V="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "版本号: $V"
+
+      - name: 构建本地基准产物
+        # 本地包的资源 URL 必须写死为 http://127.0.0.1:30080/vscode
+        env:
+          PORT: '30080'
+          FTC_BASE_URL: 'http://127.0.0.1:30080/vscode'
+        run: npm run build
+
+      - name: 打包
+        env:
+          FTC_RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: npm run pack
+
+      - name: 生成校验和
+        run: |
+          cd dist
+          sha256sum fuckthecode-local-v${{ steps.ver.outputs.version }}.tar.gz > SHA256SUMS.txt
+          sha256sum fuckthecode-local-v${{ steps.ver.outputs.version }}.zip >> SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: 发布 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          gh release create "v$VERSION" \
+            dist/fuckthecode-local-v$VERSION.tar.gz \
+            dist/fuckthecode-local-v$VERSION.zip \
+            dist/SHA256SUMS.txt \
+            --title "本地部署包 v$VERSION" \
+            --generate-notes
