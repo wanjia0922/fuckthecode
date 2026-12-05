@@ -326,14 +326,16 @@ VS Code Web: https://vs.toolcode.site/vscode/index.html
 **首次配置（一次性）**
 
 1. 把仓库推到 GitHub，默认分支 `main`。
-2. 仓库 **Settings → Secrets and variables → Actions → New repository secret**，添加两个：
+2. 仓库 **Settings → Environments → 新建名为 `CLOUDFLARE_ACCOUNT_ID` 的 Environment → Environment secrets → Add secret**，添加两个：
 
    | Secret | 值 | 来源 |
    |---|---|---|
    | `CLOUDFLARE_API_TOKEN` | Cloudflare API Token | Dashboard → My Profile → API Tokens → Create Token，模板 **Edit Cloudflare Workers**（权限 `Account > Workers Scripts > Edit`、`Account > Account Settings > Read`） |
    | `CLOUDFLARE_ACCOUNT_ID` | 账号 ID | Dashboard 右侧栏，或本地 `npm run cf:whoami` |
 
-   两个都必填；缺任意一个，流水线会在构建前直接报「缺少 Cloudflare 凭证」并退出。
+   workflow 的 job 声明了 `environment: CLOUDFLARE_ACCOUNT_ID`，只读取该环境的 secret。两个都必填；缺任意一个，流水线会在构建前直接报「缺少 Cloudflare 凭证」并退出。
+
+   > 注意：不要配到 **Settings → Secrets and variables → Actions** 的仓库级 secret，workflow 不会读取那里；必须放在上面这个 Environment 里。
 
 **触发方式**
 

@@ -3,9 +3,10 @@
 # 触发：push 到 main（自动上线）/ 手动 workflow_dispatch。
 # 本地只改源码，web/ 是构建产物，不入库；本流水线负责生成并上传。
 #
-# 首次使用必须在仓库 Settings -> Secrets and variables -> Actions 添加：
+# 首次使用必须在 Environment「CLOUDFLARE_ACCOUNT_ID」中添加两个 secret：
 #   CLOUDFLARE_API_TOKEN   Cloudflare API Token（Edit Cloudflare Workers 模板）
 #   CLOUDFLARE_ACCOUNT_ID  Cloudflare Account ID
+# 位置：Settings -> Environments -> CLOUDFLARE_ACCOUNT_ID -> Environment secrets。
 # 详见 README「GitHub Actions 自动构建部署」章节。
 
 name: Build & Deploy to Cloudflare
@@ -27,6 +28,9 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Cloudflare 凭证存放在名为 CLOUDFLARE_ACCOUNT_ID 的 Environment 中
+    # （见 Settings -> Environments）。声明后 secrets.* 才会读取该环境的 secret。
+    environment: CLOUDFLARE_ACCOUNT_ID
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -46,7 +50,7 @@ jobs:
           CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           if [ -z "$CF_TOKEN" ] || [ -z "$CF_ACCOUNT" ]; then
-            echo "::error::缺少 Cloudflare 凭证。请在仓库 Settings -> Secrets and variables -> Actions 添加 CLOUDFLARE_API_TOKEN 和 CLOUDFLARE_ACCOUNT_ID。"
+            echo "::error::缺少 Cloudflare 凭证。请在 Environment「CLOUDFLARE_ACCOUNT_ID」中添加 CLOUDFLARE_API_TOKEN 和 CLOUDFLARE_ACCOUNT_ID。"
             exit 1
           fi
           echo "Cloudflare 凭证已就绪。"
