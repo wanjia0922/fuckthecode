@@ -1,0 +1,462 @@
+/* 工作区菜单：文件菜单 + 资源管理器右键的书签入口。
+ *
+ * 不再走 VS Code 原生 saveWorkspaceAs —— 浏览器里它会拉出系统保存框、文件名、
+ * 跨会话句柄一堆问题。现在「保存工作区名称」只是给当前文件夹集合起个可读名字，
+ * 存进 FTCWorkspace 书签注册表，入口页可列出并点开。
+ *
+ * 四个必须注意的坑：
+ *  1) VS Code 复用同一个 ul.actions-container，只重建里面的 li。不能把「已注入」
+ *     标记打在 ul 上，否则工作区状态变化后永远不再补。标记必须打在 li 上。
+ *  2) 注入项不在 VS Code Menu 实例的 items 数组里，原生 hover 不会加 focused。
+ *     必须自己补 mouseenter/leave + CSS，并且清掉原生 item 残留的内联高亮，
+ *     否则会同时亮两个。
+ *  3) 没有工作区时不要显示这些项（点了也没用）。用 URL ?workspace/?folder 判断，
+ *     DOM 标题兜底。
+ *  4) 别手动 removeChild 菜单容器：ContextView 还持有它的引用，下一次右键会被
+ *     当成「关闭」吞掉。派发合成 Escape，让 VS Code 自己 hide 并清遮挡层。
+ */
+(function () {
+  'use strict';
+
+  var ITEM_ATTR = 'data-ftc-ws-cmd';
+  var SEP_ATTR = 'data-ftc-ws-sep';
+  var STYLE_ID = 'ftc-ws-menu-style';
+  var ORIG_TEXT = 'data-ftc-original-text';
+  var ORIG_ARIA = 'data-ftc-original-aria';
+  var FTC_TEXT = 'data-ftc-text-node';
+  var RECENT_KEY = 'data-ftc-recent-key';
+  var UNTITLED = 'Untitled (Workspace)';
+
+  var FILE_ITEMS = [
+    { label: 'Add Folder to Workspace...', cmd: 'workbench.action.addRootFolder' },
+    { label: 'Save Workspace Name...', action: 'name' },
+    { label: 'Forget Workspace Name', action: 'forget' }
+  ];
+  var CTX_ITEMS = [
+    { label: 'Save Workspace Name...', action: 'name' },
+    { label: 'Rename Workspace Name...', action: 'name' }
+  ];
+
+  var commandsPromise = null;
+
+  function moduleUrl() {
+    var meta = document.getElementById('vscode-workbench-web-base-url');
+    var base = meta && meta.getAttribute('data-settings');
+    if (!base) base = new URL('../', location.href).href.replace(/\/$/, '');
+    return new URL('out/vs/workbench/workbench.web.main.internal.js', base + '/').href;
+  }
+
+  function getCommands() {
+    if (!commandsPromise) commandsPromise = import(moduleUrl()).then(function (m) { return m.commands; });
+    return commandsPromise;
+  }
+
+  function ensureStyle() {
+    if (document.getElementById(STYLE_ID)) return;
+    var s = document.createElement('style');
+    s.id = STYLE_ID;
+    s.textContent = [
+      '.monaco-menu-container .action-menu-item.ftc-ws-item{',
+      '  color:var(--vscode-menu-foreground,#cccccc);}',
+      '.monaco-menu-container li.action-item.focused > a.action-menu-item,',
+      '.monaco-menu-container .action-menu-item.ftc-ws-item:hover{',
+      '  background:var(--vscode-menu-selectionBackground,#094771) !important;',
+      '  color:var(--vscode-menu-selectionForeground,#ffffff) !important;',
+      '  outline:1px solid var(--vscode-menu-selectionBorder,transparent) !important;',
+      '  outline-offset:-1px !important;',
+      '}',
+      '.monaco-menu-container li.action-item.focused > a.action-menu-item .action-label,',
+      '.monaco-menu-container li.action-item.focused > a.action-menu-item .menu-item-check,',
+      '.monaco-menu-container .action-menu-item.ftc-ws-item:hover .action-label,',
+      '.monaco-menu-container .action-menu-item.ftc-ws-item:hover .menu-item-check{',
+      '  color:var(--vscode-menu-selectionForeground,#ffffff) !important;',
+      '}',
+      // 原生 Menu 实例不认识注入项，鼠标移到注入项时它不会把焦点从原生效项挪走。
+      // 用 body 上的标记 + !important 压掉 VS Code 写的内联高亮，保证只亮一个。
+      'body.ftc-ws-menu-hover .monaco-menu-container li.action-item > a.action-menu-item:not(.ftc-ws-item),',
+      'body.ftc-ws-menu-hover .monaco-menu-container li.action-item > a.action-menu-item:not(.ftc-ws-item) .action-label,',
+      'body.ftc-ws-menu-hover .monaco-menu-container li.action-item > a.action-menu-item:not(.ftc-ws-item) .menu-item-check,',
+      'body.ftc-ws-menu-hover .monaco-menu-container li.action-item > a.action-menu-item:not(.ftc-ws-item) .submenu-indicator{',
+      '  background:transparent !important;',
+      '  color:var(--vscode-menu-foreground,#cccccc) !important;',
+      '  outline:none !important;',
+      '  border-color:transparent !important;',
+      '}',
+      '#' + 'ftc-ws-status-name{',
+      '  display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;',
+      '  border:0;background:transparent;cursor:pointer;font:inherit;font-size:12px;',
+      '  color:var(--vscode-statusBar-foreground,var(--vscode-foreground));',
+      '}',
+      '#' + 'ftc-ws-status-name:hover{',
+      '  background:var(--vscode-statusBarItem-hoverBackground,rgba(255,255,255,.12));',
+      '}'
+    ].join('\n');
+    document.head.appendChild(s);
+  }
+
+  function hasWorkspace() {
+    var q = new URL(location.href).searchParams;
+    if (q.has('workspace') || q.has('folder')) return true;
+    if (q.has('ew')) return false;
+    var titles = document.querySelectorAll(
+      '.explorer-viewlet .pane-header .title, .explorer-viewlet .pane-header');
+    for (var i = 0; i < titles.length; i++) {
+      var t = (titles[i].textContent || '').trim();
+      if (/Workspace|\.code-workspace/.test(t)) return true;
+      if (titles[i].getAttribute('data-ftc-named') === '1') return true;
+    }
+    return false;
+  }
+
+  function labelsOf(ul) {
+    return Array.prototype.map.call(ul.querySelectorAll('.action-label'), function (a) {
+      return (a.textContent || '').trim();
+    });
+  }
+
+  function findLi(ul, label) {
+    return Array.prototype.find.call(ul.querySelectorAll('li.action-item'), function (li) {
+      var a = li.querySelector('.action-label');
+      return a && (a.textContent || '').trim() === label;
+    }) || null;
+  }
+
+  function clearMenuHover(ul) {
+    Array.prototype.forEach.call(ul.querySelectorAll('li.action-item'), function (li) {
+      li.classList.remove('focused');
+      var a = li.firstElementChild;
+      if (!a || a.tagName !== 'A') return;
+      var nodes = [a].concat(Array.prototype.slice.call(a.children));
+      nodes.forEach(function (n) {
+        ['background-color', 'color', 'outline', 'outline-offset'].forEach(function (p) {
+          n.style.removeProperty(p);
+        });
+      });
+    });
+  }
+
+  function closeMenu(mc, ul) {
+    document.body.classList.remove('ftc-ws-menu-hover');
+    if (!mc) return;
+    // 必须走 VS Code 自己的 hide 流程。直接 removeChild 只会删掉 DOM，
+    // ContextView 内部还持有这个容器引用，下一次右键会被它当成「关闭」吞掉。
+    //  Synthetic Escape 让 VS Code 自己收起菜单并清掉遮挡层，容器留给它复用。
+    (ul || mc).dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Escape', code: 'Escape', keyCode: 27, which: 27,
+      bubbles: true, cancelable: true
+    }));
+  }
+
+  function makeSeparator(pos) {
+    var li = document.createElement('li');
+    li.className = 'action-item disabled';
+    li.setAttribute('role', 'presentation');
+    li.setAttribute(SEP_ATTR, pos);
+    var a = document.createElement('a');
+    a.className = 'action-label separator disabled';
+    a.setAttribute('role', 'presentation');
+    a.setAttribute('aria-disabled', 'true');
+    a.tabIndex = -1;
+    a.style.borderBottomColor = 'var(--vscode-menu-separatorBackground)';
+    li.appendChild(a);
+    return li;
+  }
+
+  function makeItem(ul, item) {
+    var li = document.createElement('li');
+    li.className = 'action-item';
+    li.setAttribute('role', 'presentation');
+    li.tabIndex = -1;
+    li.setAttribute(ITEM_ATTR, item.cmd || item.action);
+    var a = document.createElement('a');
+    a.className = 'action-menu-item ftc-ws-item';
+    a.setAttribute('role', 'menuitem');
+    a.setAttribute('tabindex', '0');
+    a.setAttribute('aria-checked', '');
+    var chk = document.createElement('span');
+    chk.className = 'menu-item-check codicon codicon-menu-selection';
+    chk.setAttribute('role', 'none');
+    var label = document.createElement('span');
+    label.className = 'action-label';
+    label.setAttribute('aria-label', item.label);
+    label.textContent = item.label;
+    var kb = document.createElement('span');
+    kb.className = 'keybinding';
+    kb.hidden = true;
+    a.appendChild(chk); a.appendChild(label); a.appendChild(kb);
+    li.appendChild(a);
+
+    // 注入项不在原生 Menu 实例里，原生 hover 逻辑不认它，自己补 focused。
+    a.addEventListener('mouseenter', function () {
+      document.body.classList.add('ftc-ws-menu-hover');
+      clearMenuHover(ul);
+      li.classList.add('focused');
+    });
+    a.addEventListener('mouseleave', function () {
+      document.body.classList.remove('ftc-ws-menu-hover');
+      li.classList.remove('focused');
+    });
+    a.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeMenu(ul.closest('.monaco-menu-container'), ul);
+      if (item.action === 'name' || item.action === 'forget') {
+        var api = window.FTCWorkspace;
+        var key = api && api.currentKey();
+        if (!api || !key) return;
+        if (item.action === 'forget') {
+          api.remove(key);
+          window.__ftcLastWorkspaceAction = 'forget';
+          refreshStatus();
+          return;
+        }
+        var old = api.get(key);
+        api.promptName(old && old.name).then(function (name) {
+          if (!name) return;
+          api.save(key, name, api.currentFolders());
+          window.__ftcLastWorkspaceAction = 'name';
+          window.__ftcLastWorkspaceName = name;
+          refreshStatus();
+        });
+        return;
+      }
+      window.__ftcLastWorkspaceCommand = item.cmd;
+      getCommands().then(function (commands) {
+        return commands.executeCommand(item.cmd);
+      }).catch(function (e) {
+        console.warn('[FTC] 工作区命令执行失败:', item.cmd, e);
+      });
+    }, true);
+    return li;
+  }
+
+  function clearInjected(ul) {
+    Array.prototype.forEach.call(
+      ul.querySelectorAll('[' + ITEM_ATTR + '],[' + SEP_ATTR + ']'),
+      function (e) { e.parentNode.removeChild(e); });
+  }
+
+  function patchFileMenu(ul) {
+    var labels = labelsOf(ul);
+    if (labels.indexOf('New Text File') < 0 || labels.indexOf('Save As...') < 0) return false;
+    if (labels.indexOf('Check for Extension Updates') >= 0 || labels.indexOf('Help') >= 0) return false;
+
+    // 无工作区：清掉之前注入的项，不显示
+    if (!hasWorkspace()) { clearInjected(ul); return true; }
+
+    var saveLi = findLi(ul, 'Save');
+    if (!saveLi) return false;
+
+    // 分隔线：Add Folder 之前（分组起点）+ Duplicate 之后（与 Save 组隔开）
+    var beforeSep = ul.querySelector('[' + SEP_ATTR + '="file-before"]');
+    if (!beforeSep) {
+      beforeSep = makeSeparator('file-before');
+      ul.insertBefore(beforeSep, findLi(ul, 'Add Folder to Workspace...') || saveLi);
+    }
+    var afterSep = ul.querySelector('[' + SEP_ATTR + '="file-after"]');
+    if (!afterSep) {
+      afterSep = makeSeparator('file-after');
+      ul.insertBefore(afterSep, saveLi);
+    }
+
+    // 逐项补齐，不因原生已有其中一项就整体跳过
+    FILE_ITEMS.forEach(function (item) {
+      var exists = Array.prototype.some.call(ul.querySelectorAll('[' + ITEM_ATTR + ']'), function (li) {
+        var a = li.querySelector('.action-label');
+        return a && (a.textContent || '').trim() === item.label &&
+          li.getAttribute(ITEM_ATTR) === (item.cmd || item.action);
+      });
+      if (exists || findLi(ul, item.label)) return;
+      ul.insertBefore(makeItem(ul, item), afterSep);
+    });
+    return true;
+  }
+
+  function patchContextMenu(ul) {
+    var labels = labelsOf(ul);
+    // 资源管理器文件夹右键。只认「Add Folder to Workspace...」，
+    // 不能要求 Open Folder Settings —— 工作区根节点右键时没有这一项。
+    if (labels.indexOf('Add Folder to Workspace...') < 0) return false;
+    if (labels.indexOf('New Text File') >= 0) return false;
+    if (!hasWorkspace()) { clearInjected(ul); return true; }
+
+    var refLi = findLi(ul, 'Find in Folder...') || findLi(ul, 'Open Timeline') ||
+      findLi(ul, 'Remove Folder from Workspace') || findLi(ul, 'Open Folder Settings');
+    if (!refLi) return false;
+
+    var sep = ul.querySelector('[' + SEP_ATTR + '="ctx"]');
+    if (!sep) {
+      sep = makeSeparator('ctx');
+      ul.insertBefore(sep, refLi);
+    }
+    CTX_ITEMS.forEach(function (item) {
+      var exists = Array.prototype.some.call(ul.querySelectorAll('[' + ITEM_ATTR + ']'), function (li) {
+        var a = li.querySelector('.action-label');
+        return a && (a.textContent || '').trim() === item.label &&
+          li.getAttribute(ITEM_ATTR) === (item.cmd || item.action);
+      });
+      if (exists || findLi(ul, item.label)) return;
+      ul.insertBefore(makeItem(ul, item), refLi);
+    });
+    return true;
+  }
+
+  /* ---------------- 名称在界面上生效 ---------------- */
+
+  function remember(node) {
+    if (!node) return false;
+    if (!node.hasAttribute(ORIG_TEXT)) node.setAttribute(ORIG_TEXT, node.textContent || '');
+    if (!node.hasAttribute(ORIG_ARIA)) node.setAttribute(ORIG_ARIA, node.getAttribute('aria-label') || '');
+    return true;
+  }
+
+  function applyName(node, name, changeText) {
+    if (!remember(node)) return;
+    if (changeText && node.hasAttribute(FTC_TEXT)) {
+      var text = (node.getAttribute(ORIG_TEXT) || '').split(UNTITLED).join(name);
+      if (node.textContent !== text) node.textContent = text;
+    }
+    var aria = (node.getAttribute(ORIG_ARIA) || '').split(UNTITLED).join(name);
+    if (node.getAttribute('aria-label') !== aria) node.setAttribute('aria-label', aria);
+  }
+
+  function restoreAllNames() {
+    Array.prototype.forEach.call(document.querySelectorAll('[' + ORIG_TEXT + '],[' + ORIG_ARIA + ']'), function (n) {
+      var text = n.getAttribute(ORIG_TEXT);
+      if (n.hasAttribute(FTC_TEXT) && text !== null && n.textContent !== text) n.textContent = text;
+      var aria = n.getAttribute(ORIG_ARIA);
+      if (aria && n.getAttribute('aria-label') !== aria) n.setAttribute('aria-label', aria);
+      if (n.hasAttribute(ORIG_ARIA) && !aria) n.removeAttribute('aria-label');
+      n.removeAttribute(ORIG_TEXT); n.removeAttribute(ORIG_ARIA);
+      n.removeAttribute(FTC_TEXT); n.removeAttribute(RECENT_KEY);
+      n.removeAttribute('data-ftc-named');
+    });
+  }
+
+  function isOpenRecentContainer(mc) {
+    var labels = labelsOf(mc.querySelector('.actions-container') || mc);
+    return labels.indexOf('More...') >= 0 && labels.indexOf('Clear Recently Opened...') >= 0;
+  }
+
+  function refreshRecentMenu(api, all) {
+    Array.prototype.forEach.call(document.querySelectorAll('.monaco-menu-container'), function (mc) {
+      if (!isOpenRecentContainer(mc)) return;
+      var nodes = Array.prototype.filter.call(mc.querySelectorAll('.action-label'), function (a) {
+        var orig = a.getAttribute(ORIG_TEXT);
+        var text = orig === null ? (a.textContent || '').trim() : orig.trim();
+        return text === UNTITLED;
+      });
+      nodes.forEach(function (a, i) {
+        var key = a.getAttribute(RECENT_KEY);
+        var entry = key && api.get(key);
+        if (!entry && i === 0) {
+          entry = all.filter(function (x) { return x.key === api.currentKey(); })[0];
+        }
+        if (!entry) entry = all[i];
+        if (!entry) return;
+        if (!a.hasAttribute(FTC_TEXT)) {
+          remember(a);
+          a.setAttribute(FTC_TEXT, '1');
+        }
+        applyName(a, entry.name, true);
+        a.setAttribute(RECENT_KEY, entry.key);
+      });
+    });
+  }
+
+  function refreshWorkspaceLabels(api) {
+    var key = api && api.currentKey ? api.currentKey() : '';
+    var entry = key && api.get ? api.get(key) : null;
+    if (!entry) { restoreAllNames(); return; }
+    var name = entry.name;
+    var all = api.list ? api.list() : [entry];
+
+    // Explorer 标题：改文本 + aria，同时打标记让 hasWorkspace() 仍认得它。
+    var title = document.querySelector('.explorer-viewlet .pane-header h3.title');
+    if (title) {
+      if (!title.hasAttribute(FTC_TEXT)) { remember(title); title.setAttribute(FTC_TEXT, '1'); }
+      applyName(title, name, true);
+      title.setAttribute('data-ftc-named', '1');
+      var header = title.closest('.pane-header');
+      if (header) { remember(header); applyName(header, name, false); }
+    }
+    Array.prototype.forEach.call(
+      document.querySelectorAll('.explorer-viewlet .pane-header .icon[aria-label]'),
+      function (icon) { applyName(icon, name, false); });
+
+    // 搜索视图的「搜索位置」标签和菜单里的静态标题。
+    Array.prototype.forEach.call(document.querySelectorAll('.search-label, .action-label'), function (a) {
+      if (a.hasAttribute(FTC_TEXT) && a.getAttribute(RECENT_KEY)) return;
+      var mc = a.closest('.monaco-menu-container');
+      if (mc && isOpenRecentContainer(mc)) return;
+      var orig = a.getAttribute(ORIG_TEXT);
+      var text = orig === null ? (a.textContent || '').trim() : orig.trim();
+      if (text !== UNTITLED) return;
+      if (!a.hasAttribute(FTC_TEXT)) { remember(a); a.setAttribute(FTC_TEXT, '1'); }
+      applyName(a, name, true);
+    });
+
+    refreshRecentMenu(api, all);
+  }
+
+  var STATUS_ID = 'ftc-ws-status-name';
+
+  function refreshStatus() {
+    var api = window.FTCWorkspace;
+    if (!api) return;
+    refreshWorkspaceLabels(api);
+    var bar = document.querySelector('.statusbar .left-items') || document.querySelector('.statusbar');
+    if (!bar) return;
+    var key = api.currentKey();
+    var entry = key && api.get(key);
+    var btn = document.getElementById(STATUS_ID);
+    if (!key || !entry) { if (btn && btn.parentNode) btn.parentNode.removeChild(btn); return; }
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.id = STATUS_ID;
+      btn.type = 'button';
+      btn.className = 'ftc-status-action';
+      btn.title = '点击重命名当前工作区';
+      btn.innerHTML = '<span class="codicon codicon-edit"></span><span class="label"></span>';
+      btn.addEventListener('click', function () {
+        var k = api.currentKey();
+        var cur = k && api.get(k);
+        api.promptName(cur && cur.name).then(function (name) {
+          if (!name) return;
+          api.save(k, name, api.currentFolders());
+          window.__ftcLastWorkspaceAction = 'name';
+          window.__ftcLastWorkspaceName = name;
+          refreshStatus();
+        });
+      });
+      bar.appendChild(btn);
+    }
+    btn.querySelector('.label').textContent = entry.name;
+  }
+
+  function patchAll() {
+    ensureStyle();
+    var uls = document.querySelectorAll('.monaco-menu-container .actions-container');
+    Array.prototype.forEach.call(uls, function (ul) {
+      if (patchFileMenu(ul)) return;
+      patchContextMenu(ul);
+    });
+    // 菜单是动态生成的，等 1.5s 定时刷新会让名称晚一拍。这里同步补一次；
+    // applyName 做了无变化不写入的保护，不会和 MutationObserver 形成死循环。
+    if (window.FTCWorkspace) refreshWorkspaceLabels(window.FTCWorkspace);
+  }
+
+  function start() {
+    patchAll();
+    setInterval(patchAll, 400);
+    // 状态栏/标题刷新不能挂到 observer 上 —— 改 DOM 会自触发，死循环把页面拖死。
+    setInterval(refreshStatus, 1500);
+    refreshStatus();
+    if (document.body) {
+      new MutationObserver(patchAll).observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+  else start();
+})();

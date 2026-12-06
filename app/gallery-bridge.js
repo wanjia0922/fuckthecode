@@ -150,47 +150,262 @@
       '  display:inline-flex !important;align-items:center;',
       '  padding:0 9px !important;line-height:20px !important;',
       '  cursor:pointer;text-decoration:none;',
-      '}'
+      '}',
+
+      // ---- 原生风格通知（安装成功/失败）----
+      // 复刻 VS Code .notifications-toasts 的 DOM 与主题变量，外观随主题自动切换。
+      // 原生 .notifications-toasts 默认 display:none，这里必须覆盖。
+      '.notifications-toasts.ftc-notifications{',
+      '  display:block !important;position:fixed !important;',
+      '  right:calc(var(--vscode-spacing-size80,8px) - 4px) !important;',
+      '  bottom:25px !important;z-index:2545 !important;',
+      '  width:min(440px,calc(100vw - 32px)) !important;',
+      '  pointer-events:none;',
+      '}',
+      '.ftc-notifications .notification-toast-container{pointer-events:auto;}',
+      '.ftc-notifications .notification-toast{',
+      '  margin:4px;display:block;opacity:0;transform:translate3d(0,100%,0);',
+      '  transition:transform .3s ease-out,opacity .3s ease-out;',
+      '  border-radius:var(--vscode-cornerRadius-small,4px);',
+      '  background:var(--vscode-notifications-background,var(--vscode-editorWidget-background));',
+      '  border:1px solid var(--vscode-notifications-border,var(--vscode-editorWidget-border));',
+      '  box-shadow:0 2px 8px var(--vscode-widget-shadow,rgba(0,0,0,.36));',
+      '  color:var(--vscode-notifications-foreground,var(--vscode-foreground));',
+      '  font:13px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;',
+      '}',
+      '.ftc-notifications .notification-toast.notification-fade-in{opacity:1;transform:none;}',
+      '.ftc-notifications .ftc-notification-item{',
+      '  display:grid;grid-template-columns:22px 1fr 22px;gap:4px;',
+      '  padding:12px 8px 12px 12px;align-items:start;',
+      '}',
+      '.ftc-notifications .notification-list-item-icon{',
+      '  font-size:16px;line-height:20px;',
+      '  color:var(--vscode-notificationsInfoIcon-foreground,var(--vscode-icon-foreground));',
+      '}',
+      '.ftc-notifications .notification-toast[data-kind="err"] .notification-list-item-icon{',
+      '  color:var(--vscode-notificationsErrorIcon-foreground,#f14c4c);',
+      '}',
+      '.ftc-notifications .notification-toast[data-kind="warn"] .notification-list-item-icon{',
+      '  color:var(--vscode-notificationsWarningIcon-foreground,#cca700);',
+      '}',
+      '.ftc-notifications .notification-list-item-message{',
+      '  white-space:pre-wrap;word-break:break-word;',
+      '}',
+      '.ftc-notifications .notification-list-item-buttons-container{',
+      '  margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;',
+      '}',
+      '.ftc-notifications .ftc-notification-button{',
+      '  padding:4px 12px;border:1px solid var(--vscode-button-border,transparent);',
+      '  border-radius:2px;cursor:pointer;font:inherit;',
+      '  background:var(--vscode-button-background,#007acc);',
+      '  color:var(--vscode-button-foreground,#fff);',
+      '}',
+      '.ftc-notifications .ftc-notification-button:hover{',
+      '  background:var(--vscode-button-hoverBackground,#0266a0);',
+      '}',
+      '.ftc-notifications .ftc-notification-close{',
+      '  width:22px;height:22px;line-height:22px;text-align:center;cursor:pointer;',
+      '  opacity:.7;color:inherit;',
+      '}',
+      '.ftc-notifications .ftc-notification-close:hover{opacity:1;}'
     ].join('\n');
     (document.head || document.body).appendChild(s);
   }
 
   // ---------------------------------------------------------------- toast
 
+  // VS Code 原生通知样式：复刻 .notifications-toasts > .notification-toast-container
+  // > .notification-toast 的 DOM 结构与主题变量。页面层 JS 拿不到 VS Code 内部的
+  // notification service，所以只能自己建 DOM，但外观 / 位置 / 交互全部按原生来：
+  //   - 右下角（与原生 .notifications-toasts 同位置，right:3px bottom:25px）
+  //   - 背景用 --vscode-notifications-background，边框用 --vscode-notifications-border
+  //   - 左侧 codicon 状态图标，右侧关闭按钮，操作按钮为原生 .monaco-button
+  //   - 深色 / 浅色 / 高对比主题自动跟随
   var box;
   function ensureBox() {
     if (box && box.parentNode) return box;
     box = document.createElement('div');
     box.id = 'ftc-bridge-toast';
-    box.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:100000;max-width:440px;' +
-      'font:13px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;';
-    document.body.appendChild(box);
+    box.className = 'notifications-toasts ftc-notifications';
+    box.setAttribute('role', 'region');
+    box.setAttribute('aria-label', 'Notifications');
+    // 必须挂在 .monaco-workbench 内：主题 CSS 变量定义在它上面，
+    // 挂到 body 会继承不到 --vscode-notifications-* 而变成透明/黑字。
+    (document.querySelector('.monaco-workbench') || document.body).appendChild(box);
     return box;
   }
 
   function toast(msg, kind, actions) {
+    var iconCls = kind === 'err' ? 'codicon-error' : kind === 'warn' ? 'codicon-warning' : 'codicon-info';
+    var wrap = document.createElement('div');
+    wrap.className = 'notification-toast-container';
     var c = document.createElement('div');
-    var bg = kind === 'err' ? '#5a1d1d' : kind === 'warn' ? '#4a3a1a' : '#17362a';
-    var bd = kind === 'err' ? '#be1100' : kind === 'warn' ? '#cca700' : '#3fb950';
-    c.style.cssText = 'margin-top:8px;padding:12px 14px;background:' + bg + ';border:1px solid ' + bd +
-      ';border-radius:6px;color:#f0f0f0;box-shadow:0 4px 16px rgba(0,0,0,.45);';
-    var t = document.createElement('div');
-    t.textContent = msg;
-    c.appendChild(t);
-    (actions || []).forEach(function (a) {
-      var b = document.createElement('button');
-      b.textContent = a.label;
-      b.style.cssText = 'margin:8px 8px 0 0;padding:5px 10px;background:#007acc;border:0;' +
-        'border-radius:4px;color:#fff;cursor:pointer;font:inherit;';
-      b.onclick = function () {
-        if (c.parentNode) c.parentNode.removeChild(c);
-        a.run();
-      };
-      c.appendChild(b);
+    c.className = 'notification-toast ftc-notification';
+    c.setAttribute('role', 'alert');
+    c.setAttribute('data-kind', kind || 'ok');
+
+    var item = document.createElement('div');
+    item.className = 'notification-list-item ftc-notification-item';
+    var icon = document.createElement('div');
+    icon.className = 'notification-list-item-icon codicon ' + iconCls;
+    var body = document.createElement('div');
+    body.className = 'notification-list-item-body';
+    var text = document.createElement('div');
+    text.className = 'notification-list-item-message';
+    text.textContent = msg;
+    body.appendChild(text);
+
+    if (actions && actions.length) {
+      var btns = document.createElement('div');
+      btns.className = 'notification-list-item-buttons-container';
+      actions.forEach(function (a) {
+        var b = document.createElement('button');
+        b.className = 'monaco-button ftc-notification-button';
+        b.type = 'button';
+        b.textContent = a.label;
+        b.onclick = function () { dismiss(); a.run(); };
+        btns.appendChild(b);
+      });
+      body.appendChild(btns);
+    }
+
+    var close = document.createElement('a');
+    close.className = 'notification-list-item-toolbar-container action-label codicon codicon-close ftc-notification-close';
+    close.setAttribute('role', 'button');
+    close.setAttribute('aria-label', 'Close Notification');
+    close.title = 'Close';
+    close.onclick = function (e) { e.preventDefault(); dismiss(); };
+
+    item.appendChild(icon);
+    item.appendChild(body);
+    item.appendChild(close);
+    c.appendChild(item);
+    wrap.appendChild(c);
+
+    function dismiss() {
+      wrap.classList.remove('notification-fade-in');
+      setTimeout(function () { if (wrap.parentNode) wrap.parentNode.removeChild(wrap); }, 200);
+    }
+
+    ensureBox().appendChild(wrap);
+    // 触发原生 fade-in 动画
+    requestAnimationFrame(function () {
+      c.classList.add('notification-fade-in');
+      wrap.classList.add('notification-fade-in');
     });
-    ensureBox().appendChild(c);
-    setTimeout(function () { if (c.parentNode) c.parentNode.removeChild(c); }, 20000);
+    var timer = setTimeout(dismiss, 20000);
+    c.addEventListener('mouseenter', function () { clearTimeout(timer); });
+    c.addEventListener('mouseleave', function () { timer = setTimeout(dismiss, 5000); });
     return c;
+  }
+
+  // ------------------------------------------- Install from VSIX 菜单注入
+  //
+  // VS Code 扩展视图右上角「Views and More Actions...」弹出的是原生 monaco-menu，
+  // 页面层无法调用它的 menu service 注册项。但菜单是真实 DOM，所以我们在它弹出后
+  // 往 <ul class="actions-container"> 末尾追加一项，完全复刻原生 DOM 结构：
+  //   separator + <a class="action-menu-item"><span class="codicon codicon-...">
+  // 点击后用隐藏的 <input type="file" accept=".vsix"> 选文件，复用 FTCExt.installFromFile。
+  // 用 MutationObserver 监听菜单出现，标记 data-ftc-vsix 防重复。
+
+  function ensureFileInput() {
+    var inp = document.getElementById('ftc-vsix-input');
+    if (inp) return inp;
+    inp = document.createElement('input');
+    inp.id = 'ftc-vsix-input';
+    inp.type = 'file';
+    inp.accept = '.vsix';
+    inp.style.display = 'none';
+    inp.addEventListener('change', async function () {
+      var file = inp.files && inp.files[0];
+      inp.value = ''; // 允许重复选同一个文件
+      if (!file) return;
+      var item = toast('正在安装 ' + file.name + ' …', 'ok');
+      try {
+        if (!window.FTCExt) throw new Error('安装器未加载');
+        var r = await FTCExt.installFromFile(file);
+        if (item && item.parentNode) item.parentNode.parentNode.removeChild(item.parentNode);
+        toast('已从 VSIX 安装 ' + r.id + '（' + r.fileCount + ' 个文件）。' +
+          (r.webReady ? '' : ' 注意：该扩展只有 Node 入口，浏览器 Web 宿主中不会生效。') +
+          ' 重新打开 VS Code Web 后生效。', r.webReady ? 'ok' : 'warn', [
+          { label: '重新打开 VS Code Web', run: function () { location.reload(); } },
+          { label: '查看已安装插件', run: function () { location.href = ROOT + 'extensions.html'; } }
+        ]);
+        patch();
+      } catch (e) {
+        if (item && item.parentNode) item.parentNode.parentNode.removeChild(item.parentNode);
+        toast('从 VSIX 安装失败：' + e.message, 'err', [
+          { label: '打开插件管理', run: function () { location.href = ROOT + 'extensions.html'; } }
+        ]);
+      }
+    });
+    document.body.appendChild(inp);
+    return inp;
+  }
+
+  function patchMenus() {
+    var menus = document.querySelectorAll('.monaco-menu-container .actions-container');
+    Array.prototype.forEach.call(menus, function (ul) {
+      if (ul.getAttribute('data-ftc-vsix') === '1') return;
+      // 只给扩展视图的菜单加：识别出标志性项
+      var labels = Array.prototype.map.call(
+        ul.querySelectorAll('.action-label'), function (a) { return a.textContent; }).join('|');
+      if (labels.indexOf('Check for Extension Updates') < 0) return;
+
+      var existing = Array.prototype.find.call(ul.querySelectorAll('.action-label'),
+        function (a) { return a.textContent === 'Install from VSIX...'; });
+      if (existing) { ul.setAttribute('data-ftc-vsix', '1'); return; }
+
+      // 分隔线（复刻原生）
+      var sepLi = document.createElement('li');
+      sepLi.className = 'action-item disabled';
+      sepLi.setAttribute('role', 'presentation');
+      var sep = document.createElement('a');
+      sep.className = 'action-label separator disabled';
+      sep.setAttribute('role', 'presentation');
+      sep.setAttribute('aria-disabled', 'true');
+      sep.tabIndex = -1;
+      sep.style.borderBottomColor = 'var(--vscode-menu-separatorBackground)';
+      sepLi.appendChild(sep);
+      ul.appendChild(sepLi);
+
+      // 菜单项（复刻原生）
+      var li = document.createElement('li');
+      li.className = 'action-item';
+      li.setAttribute('role', 'presentation');
+      li.tabIndex = -1;
+      var a = document.createElement('a');
+      a.className = 'action-menu-item';
+      a.setAttribute('role', 'menuitem');
+      a.setAttribute('tabindex', '0');
+      a.setAttribute('aria-checked', '');
+      a.setAttribute('aria-posinset', String(ul.querySelectorAll('li.action-item').length + 1));
+      a.setAttribute('aria-setsize', String(ul.querySelectorAll('li.action-item').length + 1));
+      a.style.color = 'var(--vscode-menu-foreground)';
+      var chk = document.createElement('span');
+      chk.className = 'menu-item-check codicon codicon-menu-selection';
+      chk.setAttribute('role', 'none');
+      chk.style.color = 'var(--vscode-menu-foreground)';
+      var label = document.createElement('span');
+      label.className = 'action-label';
+      label.setAttribute('aria-label', 'Install from VSIX...');
+      label.textContent = 'Install from VSIX...';
+      var kb = document.createElement('span');
+      kb.className = 'keybinding';
+      kb.hidden = true;
+      a.appendChild(chk); a.appendChild(label); a.appendChild(kb);
+      li.appendChild(a);
+      ul.appendChild(li);
+
+      a.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        var mc = ul.closest('.monaco-menu-container');
+        if (mc && mc.parentNode) mc.parentNode.removeChild(mc);
+        ensureFileInput().click();
+      }, true);
+      ul.setAttribute('data-ftc-vsix', '1');
+    });
   }
 
   // ------------------------------------------------------- 解析扩展 id
@@ -600,6 +815,17 @@
     ensureBuiltinPane();
   }
 
+  // 菜单打开时立即注入（不等 1.5s 定时兜底）：菜单按钮点击后下一 tick 菜单已建好。
+  // 用捕获阶段 + 延迟，避免与原生菜单构建时序竞争。
+  document.addEventListener('click', function (ev) {
+    var t = ev.target;
+    var trigger = t && t.closest ? t.closest('a[aria-label*="More Actions"]') : null;
+    if (!trigger) return;
+    // 菜单 DOM 由 VS Code 异步构建，0ms 太早；分两次覆盖不同渲染时序
+    setTimeout(patchMenus, 30);
+    setTimeout(patchMenus, 120);
+  }, true);
+
   document.addEventListener('click', function (ev) {
     var t = ev.target;
     var a = t && t.closest ? t.closest('.extension-action[aria-label="Install"]') : null;
@@ -637,9 +863,13 @@
 
     ensureStyle();
     patch();
-    // 扩展列表是虚拟滚动的，DOM 会不断重建；用 observer + 定时兜底
+    patchMenus();
+    // 扩展列表是虚拟滚动的，DOM 会不断重建；用 observer + 定时兜底。
+    // 注意：patchMenus 不能再挂到这个 observer 上 —— 它注入菜单 DOM 会触发
+    // observer，而 patch 重建 BuildIn pane 又触发，形成死循环把页面拖崩。
+    // 菜单用独立 observer（只监听 .monaco-menu-container）+ 定时兜底即可。
     new MutationObserver(patch).observe(document.body, { childList: true, subtree: true });
-    setInterval(patch, 1500);
+    setInterval(function () { patch(); patchMenus(); }, 1500);
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

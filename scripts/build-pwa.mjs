@@ -260,12 +260,15 @@ if (startupRe.test(html)) {
 // 把内置扩展视图里被禁用的 Install 按钮桥接到项目安装器。
 // web-standalone 在 Web 环境下把扩展标成 install-other-server，原生按钮
 // disabled 且不发下载请求；桥接脚本按 data-extension-id 从 Open VSX 取 VSIX。
+// workspace-save.js 往 File 子菜单补桌面端的工作区命令（另存为 / 复制工作区）。
 // 同时让 workbench 页面自己注册 SW，避免用户直接打开 /vscode/index.html 时
 // 漏掉 /__ftc_ext__/ 拦截（Cloudflare SPA fallback 会把不存在路径返回 HTML）。
 html = html.replace(/<!-- FTC_GALLERY_BRIDGE_BEGIN -->[\s\S]*?<!-- FTC_GALLERY_BRIDGE_END -->\s*/g, '');
 const bridgeTags = `<!-- FTC_GALLERY_BRIDGE_BEGIN -->
 <script src="/extension-manager.js"></script>
 <script src="/gallery-bridge.js"></script>
+<script src="/workspace-bookmarks.js"></script>
+<script src="/workspace-save.js"></script>
 <script>
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(function () {});
@@ -278,6 +281,75 @@ html = html.replace('</head>', bridgeTags + '</head>');
 writeFileSync(wbPath, html, 'utf8');
 console.log('[build] 已注入 workbench 启动补丁（静态扩展 + 用户安装扩展 + 扩展视图桥接）');
 
+// 3b. 给 webview 自带的嵌套 SW 补离线文档兜底。
+// 它注册在 /vscode/out/vs/workbench/contrib/webview/browser/pre/ 这个 scope，
+// 会抢在站点根 SW 前面接管 markdown 预览 iframe 的导航请求；原版只有
+// vscode-resource 处理逻辑，断网时直接走网络并失败。install 时把自包含的
+// index.html 存到独立 cache，navigate 请求命中缓存即可离线渲染。
+const webviewSwPath = join(VSCODE, 'out/vs/workbench/contrib/webview/browser/pre/service-worker.js');
+if (existsSync(webviewSwPath)) {
+  const webviewSwBackup = webviewSwPath + '.ftc-original';
+  if (!existsSync(webviewSwBackup)) copyFileSync(webviewSwPath, webviewSwBackup);
+  let webviewSw = readFileSync(webviewSwBackup, 'utf8');
+  if (webviewSw.indexOf('FTC_WEBVIEW_OFFLINE_BEGIN') < 0) {
+    webviewSw += [
+      '',
+      '// FTC_WEBVIEW_OFFLINE_BEGIN',
+      '(function () {',
+      '  var DOC_CACHE = "ftc-webview-doc-v2";',
+      '  var docUrl = new URL("./index.html", sw.registration.scope).href;',
+      '  var fakeUrl = new URL("./fake.html", sw.registration.scope).href;',
+      '  var cachedDocs = {};',
+      '  cachedDocs[new URL(docUrl).pathname] = docUrl;',
+      '  cachedDocs[new URL(fakeUrl).pathname] = fakeUrl;',
+      '  sw.addEventListener("install", function (e) {',
+      '    e.waitUntil((async function () {',
+      '      try {',
+      '        var c = await caches.open(DOC_CACHE);',
+      '        await Promise.all([docUrl, fakeUrl].map(async function (url) {',
+      '          var res = await fetch(url, { cache: "no-store" });',
+      '          if (res.ok) await c.put(url, res);',
+      '        }));',
+      '      } catch (err) {}',
+      '    })());',
+      '  });',
+      '  sw.addEventListener("fetch", function (e) {',
+      '    var u = new URL(e.request.url);',
+      '    if (e.request.method !== "GET" || u.origin !== sw.origin) return;',
+      // 只兜底外壳 / 内层容器两个静态文档，不能把它们互相串台。
+      '    var url = cachedDocs[u.pathname];',
+      '    if (!url) return;',
+      '    e.respondWith((async function () {',
+      '      var c = await caches.open(DOC_CACHE);',
+      '      var hit = await c.match(url, { ignoreSearch: true });',
+      '      if (hit) return hit;',
+      '      try { return await fetch(e.request); } catch (err) { return Response.error(); }',
+      '    })());',
+      '  });',
+      // 嵌套 SW 自己发出的 fetch 不会经过站点根 SW，扩展的 CSS/JS 会直接打网络。
+      // 这里对同源扩展资源做一次跨 cache 查找，命中根 SW 的预缓存即可离线渲染。
+      '  sw.addEventListener("fetch", function (e) {',
+      '    var u = new URL(e.request.url);',
+      '    if (e.request.method !== "GET" || u.origin !== sw.origin) return;',
+      '    if (u.pathname.indexOf("/vscode/extensions/") !== 0) return;',
+      '    e.respondWith((async function () {',
+      '      var keys = await caches.keys();',
+      '      for (var i = 0; i < keys.length; i++) {',
+      '        var hit = await caches.match(e.request, { cacheName: keys[i], ignoreSearch: true });',
+      '        if (hit) return hit;',
+      '      }',
+      '      try { return await fetch(e.request); } catch (err) { return Response.error(); }',
+      '    })());',
+      '  });',
+      '})();',
+      '// FTC_WEBVIEW_OFFLINE_END',
+      ''
+    ].join('\n');
+    writeFileSync(webviewSwPath, webviewSw, 'utf8');
+    console.log('[build] 已给 webview 嵌套 SW 加离线文档缓存');
+  }
+}
+
 // 4. 复制配置
 copyFileSync(join(ROOT, 'config.json'), join(WEB, 'config.json'));
 
@@ -286,7 +358,7 @@ const shellFiles = walk(WEB, WEB).filter(f => !f.startsWith('vscode/'));
 const extFiles = existsSync(join(WEB, 'extensions')) ? walk(join(WEB, 'extensions'), WEB) : [];
 const vscodeFiles = walk(VSCODE, WEB);
 // 盐值变更会强制生成新缓存版本，用于 SW 逻辑升级后让浏览器更新
-const SW_SALT = 'v18-native-divider-pseudo';
+const SW_SALT = 'v29-workspace-name-bookmarks';
 // 产物清单也参与版本：VS Code 产物更新（含长文件名修复）后必须让浏览器换缓存，
 // 否则离线用户会一直用旧缓存里文件名被截断的资源。
 const version = createHash('sha256')
@@ -324,7 +396,46 @@ const extHostPrecache = [
   './vscode/out/vs/workbench/api/worker/extensionHostWorkerMain.js',
   './vscode/out/vs/workbench/services/textMate/browser/backgroundTokenization/worker/textMateTokenizationWorker.workerMain.js'
 ].filter(f => existsSync(join(WEB, f.slice(2))));
-console.log(`[build] 语言服务预缓存 ${langserverPrecache.length} 个，扩展宿主 ${extHostPrecache.length} 个`);
+// Markdown / Mermaid 预览用的是 webview iframe，文档 URL 带一堆随机 query
+// （id、parentId、origin、mountId…）。导航兜底只认 /vscode/index.html，
+// 断网时会把 workbench HTML 塞进 iframe，预览一直转圈显示「重新联机」。
+// 这个 HTML 是自包含的（44KB，内联 JS/CSS），预缓存后按路径名匹配即可离线渲染。
+const webviewPrecache = [
+  './vscode/out/vs/workbench/contrib/webview/browser/pre/index.html',
+  './vscode/out/vs/workbench/contrib/webview/browser/pre/fake.html',
+  './vscode/out/vs/workbench/contrib/webview/browser/pre/service-worker.js'
+].filter(f => existsSync(join(WEB, f.slice(2))));
+// 递归收集 ESM 相对 import，只缓存真正会执行的模块（mermaid 全目录 19MB，不能全收）。
+function moduleGraph(entry, base) {
+  const seen = new Set();
+  const stack = [entry];
+  while (stack.length) {
+    const rel = stack.pop();
+    if (seen.has(rel)) continue;
+    seen.add(rel);
+    const full = join(base, rel);
+    if (!existsSync(full)) continue;
+    const src = readFileSync(full, 'utf8');
+    for (const m of src.matchAll(/from\s*["']([^"']+)["']|import\s*["']([^"']+)["']/g)) {
+      const spec = m[1] || m[2];
+      if (!spec.startsWith('.')) continue;
+      stack.push(relative(base, resolve(dirname(full), spec)).replace(/\\/g, '/'));
+    }
+  }
+  return [...seen].map(f => './vscode/extensions/mermaid-markdown-features/webview-out/' + f);
+}
+
+// Markdown 预览的渲染资源：首次断网前不用先联网打开一次预览。
+// 只收真正参与预览的 media/ 与 browser dist。
+const markdownPrecache = vscodeFiles.filter(f =>
+  /^vscode\/extensions\/markdown-language-features\/(media\/|dist\/browser\/)/.test(f)
+  || /^vscode\/extensions\/markdown-math\/(notebook-out\/katex[.]min[.]css|preview-styles\/index[.]css)$/.test(f)
+).map(f => './' + f);
+const mermaidEntry = 'vscode/extensions/mermaid-markdown-features/webview-out/markdown-preview.js';
+const mermaidPrecache = existsSync(join(WEB, mermaidEntry))
+  ? moduleGraph('markdown-preview.js', join(WEB, 'vscode/extensions/mermaid-markdown-features/webview-out'))
+  : [];
+console.log(`[build] 语言服务预缓存 ${langserverPrecache.length} 个，扩展宿主 ${extHostPrecache.length} 个，webview ${webviewPrecache.length} 个，Markdown ${markdownPrecache.length} 个`);
 
 const PRECACHE = [
   './',
@@ -339,13 +450,19 @@ const PRECACHE = [
   './extensions.js',
   './extension-manager.js',
   './gallery-bridge.js',
+  './workspace-save.js',
+  './workspace-bookmarks.js',
+  './icons/vscode.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './vscode/index.html',
   ...extPrecache,
   ...themePrecache,
   ...langserverPrecache,
-  ...extHostPrecache
+  ...extHostPrecache,
+  ...webviewPrecache,
+  ...markdownPrecache,
+  ...mermaidPrecache
 ].filter((f, i, a) => a.indexOf(f) === i); // 去重
 
 // 读取市场列表（install-web 生成），供 SW 做故障转移
@@ -450,6 +567,21 @@ self.addEventListener('fetch', event => {
 
   if (req.method !== 'GET') return;
 
+  // webview iframe 文档（Markdown 预览等）：query 里带 id / parentId / mountId，
+  // 每次打开都不同。下面的导航兜底会把 /vscode/index.html 塞进 iframe，
+  // 断网时预览一直显示「让我们将你重新联机!」。这里按 pathname 命中预缓存的
+  // 自包含 webview HTML，query 不参与匹配。
+  if (/\\/webview\\/browser\\/pre\\/index[.]html$/i.test(url.pathname)) {
+    event.respondWith((async () => {
+      const key = new URL(url.pathname, self.location.href).href;
+      const hit = await caches.match(key, { ignoreSearch: true })
+        || await caches.match(url.pathname, { ignoreSearch: true });
+      if (hit) return hit;
+      try { return await fetch(req); } catch (e) { return Response.error(); }
+    })());
+    return;
+  }
+
   // 用户安装的扩展：文件由「插件管理」页写进 ftc-user-ext-v1，
   // 这里用同源虚拟路径 /__ftc_ext__/... 提供给 WebWorker 扩展宿主。
   // 必须放在静态资源策略之前——服务器上并不存在这些真实文件。
@@ -537,7 +669,13 @@ self.addEventListener('fetch', event => {
           caches.open(CACHE).then(c => c.put(req, copy));
         }
         return res;
-      }).catch(() => hit || Response.error());
+      }).catch(() => {
+        // 可选本地化文件离线时也要兜成 {}，否则 VS Code 反复报 ERR_FAILED。
+        if (/package[.]nls([.][a-z0-9_-]+)?[.]json$/i.test(url.pathname)) {
+          return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        return hit || Response.error();
+      });
       return hit || network;
     })
   );

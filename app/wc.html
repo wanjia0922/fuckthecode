@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WebContainer 实验台 - FuckTheCode</title>
+  <!-- 运行时 iframe 需要 cross-origin-isolated；本页头由 serve.mjs / _headers 提供 -->
+  <link rel="icon" type="image/svg+xml" href="./icons/vscode.svg">
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: #1e1e1e; color: #d4d4d4;
+      font: 13px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+      padding: 24px; max-width: 1100px; margin: 0 auto;
+    }
+    h1 { font-size: 20px; margin: 0 0 4px; color: #fff; }
+    .sub { color: #9d9d9d; margin: 0 0 20px; font-size: 12px; }
+    .sub code { background: #2d2d2d; padding: 1px 5px; border-radius: 3px; }
+    .bar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; align-items: center; }
+    button, select {
+      background: #0e639c; color: #fff; border: 0; padding: 7px 14px;
+      border-radius: 3px; cursor: pointer; font: inherit; font-size: 12px;
+    }
+    button:hover:not(:disabled) { background: #1177bb; }
+    button:disabled { background: #3a3a3a; color: #777; cursor: not-allowed; }
+    select { background: #3c3c3c; padding: 6px 10px; }
+    .status {
+      padding: 6px 12px; border-radius: 3px; font-size: 12px;
+      background: #2d2d2d; border-left: 3px solid #888;
+    }
+    .status.ok { border-left-color: #4ec9b0; }
+    .status.err { border-left-color: #f14c4c; }
+    .status.busy { border-left-color: #cca700; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .panel { background: #252526; border: 1px solid #3c3c3c; border-radius: 4px; overflow: hidden; }
+    .panel h2 {
+      font-size: 11px; text-transform: uppercase; letter-spacing: .5px;
+      margin: 0; padding: 8px 12px; background: #2d2d2d; color: #ccc; font-weight: 600;
+    }
+    textarea {
+      width: 100%; height: 340px; border: 0; resize: vertical; padding: 12px;
+      background: #1e1e1e; color: #d4d4d4; font: 12px/1.5 Consolas, monospace;
+      outline: none; display: block;
+    }
+    pre {
+      margin: 0; padding: 12px; height: 340px; overflow: auto;
+      font: 12px/1.5 Consolas, monospace; white-space: pre-wrap; word-break: break-all;
+    }
+    .note { margin-top: 16px; color: #9d9d9d; font-size: 12px; }
+    .note code { background: #2d2d2d; padding: 1px 5px; border-radius: 3px; }
+    a { color: #4fc1ff; }
+    @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <h1>WebContainer 实验台</h1>
+  <p class="sub">
+    在浏览器里真实运行 Node.js。跨域隔离状态：
+    <code id="coi">检测中…</code>
+    <span id="isolation"></span>
+  </p>
+
+  <div class="bar">
+    <select id="preset">
+      <option value="hello">示例 1：Hello World（node index.js）</option>
+      <option value="npm">示例 2：npm install + 第三方包</option>
+      <option value="server">示例 3：HTTP Server + 预览</option>
+      <option value="rust">示例 4：Rust → wasm32-wasip1（同源按需拉取）</option>
+    </select>
+    <button id="bootBtn">Boot 运行时</button>
+    <button id="runBtn" disabled>运行</button>
+    <button id="stopBtn" disabled>停止 / 卸载</button>
+    <span id="status" class="status">尚未启动</span>
+  </div>
+
+  <div class="grid">
+    <div class="panel">
+      <h2>package.json + 源码（编辑后点运行）</h2>
+      <textarea id="code" spellcheck="false"></textarea>
+    </div>
+    <div class="panel">
+      <h2>输出</h2>
+      <pre id="output">等待运行…</pre>
+    </div>
+  </div>
+
+  <p class="note">
+    运行时由 StackBlitz 提供（<code>stackblitz.com/headless</code> iframe），首次启动需联网下载。
+    本页只是验证 WebContainer 能否在当前站点跑通，尚未接入 VS Code 编辑器文件系统。
+    <a href="./" target="_blank">返回入口页</a>
+  </p>
+
+  <script type="module">
+    import { WebContainer } from './vendor/webcontainer/dist/index.js';
+
+    const $ = id => document.getElementById(id);
+    const out = $('output');
+    const status = $('status');
+    let wc = null;
+    let running = null;
+
+    const presets = {
+      hello: `{
+  "name": "hello-wc",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": { "start": "node index.js" }
+}
+---INDEX---
+console.log("Hello from WebContainer!");
+console.log("Node version:", process.version);
+console.log("Platform:", process.platform);
+console.log("2 + 2 =", 2 + 2);
+`,
+      npm: `{
+  "name": "npm-demo",
+  "version": "1.0.0",
+  "type": "module",
+  "dependencies": { "lodash": "^4.17.21" }
+}
+---INDEX---
+import lodash from "lodash";
+console.log("lodash loaded:", lodash.camelCase("hello webcontainer"));
+`,
+      server: `{
+  "name": "server-demo",
+  "version": "1.0.0",
+  "type": "module",
+  "dependencies": {}
+}
+---INDEX---
+import http from "node:http";
+const server = http.createServer((req, res) => {
+  res.writeHead(200, { "Content-Type": "text/plain" });
+  res.end("Hello from WebContainer server!");
+});
+server.listen(3000, () => console.log("Server running on port 3000"));
+`,
+      rust: `{
+  "name": "rust-demo",
+  "version": "1.0.0",
+  "type": "module"
+}
+---INDEX---
+// 同源按需拉取的 wasm 会由宿主页面注入到 hello.wasm
+// 这里直接调用 WebContainer 内置的 wasm 命令执行
+import { execSync } from "node:child_process";
+import { existsSync } from "node:fs";
+if (!existsSync("hello.wasm")) {
+  console.log("hello.wasm 尚未注入 —— 请点「运行」，宿主会先拉取再执行");
+} else {
+  console.log(execSync("wasm hello.wasm", { encoding: "utf8" }));
+}
+`
+    };
+
+    function setStatus(text, cls = '') {
+      status.textContent = text;
+      status.className = 'status' + (cls ? ' ' + cls : '');
+    }
+    function log(text, replace = false) {
+      if (replace) out.textContent = text;
+      else out.textContent += text;
+      out.scrollTop = out.scrollHeight;
+    }
+    async function fetchWasmAsBase64(url) {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error('拉取 wasm 失败: HTTP ' + r.status);
+      const buf = new Uint8Array(await r.arrayBuffer());
+      let bin = '';
+      for (let i = 0; i < buf.length; i += 8192) {
+        bin += String.fromCharCode.apply(null, buf.subarray(i, i + 8192));
+      }
+      return btoa(bin);
+    }
+
+    function parseFiles(raw) {
+      const parts = raw.split('---INDEX---');
+      let pkg;
+      try { pkg = JSON.parse(parts[0]); }
+      catch (e) { throw new Error('package.json 解析失败: ' + e.message); }
+      return {
+        'package.json': { file: { contents: JSON.stringify(pkg, null, 2) } },
+        'index.js': { file: { contents: parts[1] || '' } }
+      };
+    }
+
+    $('coi').textContent = String(window.crossOriginIsolated);
+    $('isolation').textContent = window.crossOriginIsolated
+      ? '（可用，SharedArrayBuffer 已启用）' : '（不可用，WebContainer 无法启动）';
+    $('code').value = presets.hello;
+
+    $('preset').addEventListener('change', e => {
+      $('code').value = presets[e.target.value];
+      log('已切换示例，点「运行」生效。\n', true);
+    });
+
+    $('bootBtn').addEventListener('click', async () => {
+      $('bootBtn').disabled = true;
+      setStatus('正在 boot（首次需从 StackBlitz 下载运行时，可能较慢）…', 'busy');
+      log('Booting WebContainer…\n', true);
+      try {
+        wc = await WebContainer.boot({ coep: 'credentialless' });
+        setStatus('运行时已就绪', 'ok');
+        log('✓ WebContainer boot 成功\n');
+        log('  工作目录: ' + wc.workdir + '\n');
+        $('runBtn').disabled = false;
+        $('stopBtn').disabled = false;
+      } catch (e) {
+        setStatus('Boot 失败', 'err');
+        log('✗ Boot 失败: ' + (e && e.message || e) + '\n' +
+          (e && e.stack ? e.stack + '\n' : ''));
+        $('bootBtn').disabled = false;
+      }
+    });
+
+    $('runBtn').addEventListener('click', async () => {
+      if (!wc) return;
+      $('runBtn').disabled = true;
+      setStatus('运行中…', 'busy');
+      log('运行开始 ' + new Date().toLocaleTimeString() + '\n', true);
+      try {
+        const files = parseFiles($('code').value);
+        await wc.mount(files);
+        log('✓ 文件已挂载\n');
+
+        // Rust wasm：宿主页面同源按需拉取，写入容器文件系统。
+        // WebContainer 沙箱内的 127.0.0.1 指向容器自己，够不到宿主机，
+        // 所以必须由宿主 fetch 后以 base64 传入。这正是「编辑器只加载必须代码，
+        // 运行时按需拉取」的形态：wasm 不在初始产物里，用时才从同源取。
+        if ($('preset').value === 'rust') {
+          log('从同源拉取 /wasm/hello.wasm …\n');
+          const b64 = await fetchWasmAsBase64('/wasm/hello.wasm');
+          log('✓ 已拉取 ' + Math.round(b64.length * 3 / 4) + ' 字节，写入容器…\n');
+          const writer = await wc.spawn('node', ['-e',
+            `require('fs').writeFileSync('hello.wasm',Buffer.from(${JSON.stringify(b64)},'base64'))`]);
+          const wcCode = await writer.exit;
+          if (wcCode !== 0) throw new Error('wasm 写入失败');
+          log('✓ wasm 已注入容器文件系统\n');
+        }
+
+        // 如果有 dependencies，先 npm install
+        const pkgRaw = $('code').value.split('---INDEX---')[0];
+        const pkg = JSON.parse(pkgRaw);
+        if (pkg.dependencies && Object.keys(pkg.dependencies).length) {
+          log('\n$ npm install\n');
+          const install = await wc.spawn('npm', ['install']);
+          install.output.pipeTo(new WritableStream({ write: d => log(d) }));
+          const code = await install.exit;
+          log('\n[npm install 退出码: ' + code + ']\n');
+          if (code !== 0) throw new Error('依赖安装失败（exit ' + code + '）');
+        }
+
+        log('\n$ node index.js\n');
+        running = await wc.spawn('node', ['index.js']);
+        running.output.pipeTo(new WritableStream({ write: d => log(d) }));
+        running.exit.then(code => {
+          log('\n[进程退出码: ' + code + ']\n');
+          setStatus('运行完成（exit ' + code + '）', code === 0 ? 'ok' : 'err');
+          $('runBtn').disabled = false;
+        });
+
+        // HTTP server 场景：挂预览链接
+        if ($('preset').value === 'server') {
+          wc.on('server-ready', (port, url) => {
+            log('\n✓ 预览服务就绪: ' + url + '\n');
+            const a = document.createElement('a');
+            a.href = url; a.target = '_blank'; a.textContent = '打开预览 ↗';
+            a.style.cssText = 'display:block;margin-top:8px';
+            out.appendChild(a);
+          });
+        }
+      } catch (e) {
+        setStatus('运行失败', 'err');
+        log('\n✗ 运行失败: ' + (e && e.message || e) + '\n');
+        $('runBtn').disabled = false;
+      }
+    });
+
+    $('stopBtn').addEventListener('click', async () => {
+      if (running) { try { running.kill(); } catch (e) {} running = null; }
+      if (wc) {
+        wc.teardown();
+        wc = null;
+      }
+      setStatus('已卸载', '');
+      log('\n运行时已卸载。\n');
+      $('bootBtn').disabled = false;
+      $('runBtn').disabled = true;
+      $('stopBtn').disabled = true;
+    });
+  </script>
+</body>
+</html>

@@ -18,6 +18,8 @@
     "verify:ui": "node scripts/verify-extension-ui.cjs"
   },
   "devDependencies": {
+    "@webcontainer/api": "^1.6.4",
+    "playwright-core": "^1.58.0",
     "wrangler": "^4.171.0"
   }
 }

@@ -12,6 +12,7 @@
     remoteFoot: document.getElementById('remoteFoot'),
     offlineFoot: document.getElementById('offlineFoot'),
     swState: document.getElementById('swState'),
+    workspaceList: document.getElementById('workspaceList'),
     settingsToggle: document.getElementById('settingsToggle'),
     settingsForm: document.getElementById('settingsForm'),
     settingsArrow: document.getElementById('settingsArrow'),
@@ -112,6 +113,7 @@
   }
 
   async function render() {
+    if (window.FTCWorkspace) window.FTCWorkspace.renderList(el.workspaceList);
     var cfg = await resolveConfig();
     var hasRemote = cfg.enabled && !!cfg.url.trim();
     var offlineOk = await checkOfflineEntry();

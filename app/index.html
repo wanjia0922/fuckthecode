@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#007acc">
   <meta name="description" content="双模式 Web IDE：配置远程地址走 code-server，否则用本地 VS Code Web 离线开发。">
   <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./icons/vscode.svg">
   <link rel="icon" href="./icons/icon-192.png">
   <link rel="apple-touch-icon" href="./icons/icon-192.png">
   <link rel="stylesheet" href="./styles.css">
@@ -14,7 +15,7 @@
 <body>
   <main class="shell">
     <header class="head">
-      <div class="logo">&gt;_</div>
+      <div class="logo"><img src="./icons/vscode.svg" alt="VS Code" width="34" height="34"></div>
       <div>
         <h1>FuckTheCode</h1>
         <p class="sub">一个入口，两种模式</p>
@@ -41,6 +42,12 @@
         <div class="card-foot" id="offlineFoot">检查本地资源中…</div>
       </button>
     </div>
+
+    <section class="workspaces">
+      <h2>我的工作区</h2>
+      <p class="hint">加入文件夹后起个名字，这里会列出，点击即可回到同一个工作区。名称只存在本机浏览器。</p>
+      <div id="workspaceList" class="workspace-list"></div>
+    </section>
 
     <a class="card wide" href="./extensions.html">
       <div class="card-tag">扩展 · 线上市场 / 本地 VSIX</div>
@@ -74,8 +81,11 @@
       <span id="swState">Service Worker: 检测中</span>
       <span class="sep">·</span>
       <button type="button" id="reloadBtn" class="linkbtn">重新检测</button>
+      <span class="sep">·</span>
+      <a class="linkbtn" href="./wc.html">WebContainer 实验台</a>
     </footer>
   </main>
+  <script src="./workspace-bookmarks.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>
