@@ -60,7 +60,25 @@ wasm example.wasm --invoke add 1 2   # 调用导出的函数
 
 **仍未成立**：浏览器内 `cargo build` / `rustc` 编译（WASI 不支持 spawn 外部进程、缺 linker），只支持跑预编译好的 wasm。
 
-**下一步**（未做）：把实验台从独立页面接入编辑器——需要自建消息通道 + `FileSystemProvider` 把 WebContainer 的 VFS 暴露为工作区（见第 4、5 节）。
+### 0.2 编辑器内集成（2026-12-07，分支 `feature/webcontainer-node-runtime`）
+
+独立实验台已接进当前 VS Code Web 编辑器，入口有三个：状态栏 `Run TS/JS`、File 菜单 `Run in WebContainer...`、`Ctrl+Alt+R`；调试也可直接调 `window.FTCWebContainer.run()`。
+
+实现要点：
+
+- 当前编辑器代码通过 `editor.action.selectAll` + `editor.action.clipboardCopyAction` + `navigator.clipboard.readText()` 读取，剪贴板不可用时退化为读取可见行。
+- 从活动标签名 / 代码特征推断 `js / mjs / cjs / ts / mts / cts`，挂载 `package.json` 与 `index.<ext>` 到 WebContainer VFS。
+- JS 直接 `node index.js`；TS 优先用 Node 24 自带类型擦除 `node index.ts`，失败才 `npm install tsx` + `npx tsx` 回退。
+- 输出面板复用 VS Code 主题变量，剥掉 ANSI 颜色码；`server-ready` 事件会生成可点预览链接；停止会 kill 进程并 `teardown()`。
+- 验证：`scripts/verify-webcontainer-editor.cjs` 10/10 PASS（JS + TS 真实执行，退出码 0）。
+
+当前边界：
+
+- WebContainer 的 VFS 与 VS Code 工作区仍是两套文件系统，只同步「当前编辑器内容」，不是桌面端那种整个项目打开。
+- 读编辑器内容依赖剪贴板读权限；首次 boot 需联网从 StackBlitz CDN 拉 Node 运行时。
+- JSX / TSX 暂不支持；原生 `.node` 插件、真实 socket、多端口服务仍不可用。
+
+完整桌面端等价需要 `FileSystemProvider` 把 VFS 暴露成工作区（见第 4、5 节），这是下一步。
 
 ## 1. WebContainer 的硬约束
 
