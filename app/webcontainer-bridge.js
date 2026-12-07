@@ -18,6 +18,7 @@
   var STATUS_ID = 'ftc-wc-run';
   var ITEM_ATTR = 'data-ftc-wc-run';
   var TAB_ATTR = 'data-ftc-wc-tab-run';
+  var PANEL_TAB_ATTR = 'data-ftc-wc-panel-tab';
   var SEP_ATTR = 'data-ftc-wc-sep';
 
   var wc = null;
@@ -45,16 +46,17 @@
     var s = document.createElement('style');
     s.id = STYLE_ID;
     s.textContent = [
-      '#' + PANEL_ID + '{',
-      '  position:fixed;right:18px;bottom:28px;width:min(620px,calc(100vw - 36px));height:320px;',
-      '  display:flex;flex-direction:column;z-index:2147482000;',
+      '.panel .content #' + PANEL_ID + '{',
+      '  position:absolute;inset:0;display:flex;flex-direction:column;z-index:30;',
       '  background:var(--vscode-panel-background,var(--vscode-editor-background,#1e1e1e));',
       '  color:var(--vscode-foreground,#cccccc);',
-      '  border:1px solid var(--vscode-panel-border,var(--vscode-editorWidget-border,#454545));',
-      '  border-radius:4px;box-shadow:0 8px 30px rgba(0,0,0,.45);',
+      '  border-top:1px solid var(--vscode-panel-border,var(--vscode-editorWidget-border,#454545));',
       '  font:12px var(--vscode-font-family,inherit);overflow:hidden;',
       '}',
-      '#' + PANEL_ID + '.hidden{display:none;}',
+      '.panel .content #' + PANEL_ID + '.hidden{display:none;}',
+      '.panel .composite-bar li[' + PANEL_TAB_ATTR + '] .action-label{',
+      '  color:var(--vscode-panelTitle-activeForeground,var(--vscode-foreground)) !important;',
+      '}',
       '#' + PANEL_ID + ' .ftc-wc-head{',
       '  display:flex;align-items:center;gap:6px;padding:6px 10px;',
       '  background:var(--vscode-editorGroupHeader-tabsBackground,var(--vscode-titleBar-activeBackground,#252526));',
@@ -113,7 +115,31 @@
       '</div>',
       '<pre class="ftc-wc-out">WebContainer 尚未启动。点「运行」开始。</pre>'
     ].join('');
-    (document.querySelector('.monaco-workbench') || document.body).appendChild(p);
+    var host = document.querySelector('.panel .content') || document.querySelector('.monaco-workbench') || document.body;
+    host.appendChild(p);
+
+    // 复用底部面板的标签栏，和 Terminal / Output 并列，而不是浮窗。
+    var tabList = document.querySelector('.panel .composite-bar ul[aria-label="Active View Switcher"]');
+    if (tabList) {
+      var tab = document.createElement('li');
+      tab.className = 'action-item';
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('tabindex', '-1');
+      tab.setAttribute(PANEL_TAB_ATTR, '1');
+      tab.innerHTML = '<a class="action-label" aria-label="WebContainer Output">WebContainer</a>' +
+        '<div class="active-item-indicator"><div class="tab-connected-edge"></div></div>' +
+        '<span class="tab-divider"></span>';
+      tab.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        showPanel();
+      });
+      tabList.appendChild(tab);
+      tabList.addEventListener('click', function (ev) {
+        if (!ev.target.closest('[' + PANEL_TAB_ATTR + ']')) p.classList.add('hidden');
+      }, true);
+    }
+
     p.addEventListener('click', function (e) {
       var b = e.target.closest('button[data-act]');
       if (!b) return;
@@ -124,6 +150,28 @@
       else if (act === 'close') p.classList.add('hidden');
     });
     return p;
+  }
+
+  function showPanel() {
+    var p = ensurePanel();
+    p.classList.remove('hidden');
+    var tab = document.querySelector('[' + PANEL_TAB_ATTR + ']');
+    if (tab) {
+      Array.prototype.forEach.call(tab.parentElement.querySelectorAll('li.action-item'), function (li) {
+        li.classList.remove('checked');
+        li.setAttribute('aria-selected', 'false');
+        var a = li.querySelector('.action-label');
+        if (a) a.style.removeProperty('color');
+      });
+      tab.classList.add('checked');
+      tab.setAttribute('aria-selected', 'true');
+    }
+    var panel = document.querySelector('.panel');
+    if (panel && panel.getBoundingClientRect().height < 60) {
+      document.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'j', code: 'KeyJ', ctrlKey: true, bubbles: true, cancelable: true
+      }));
+    }
   }
 
   function outEl() {
@@ -344,7 +392,7 @@
 
   async function run() {
     var panel = ensurePanel();
-    panel.classList.remove('hidden');
+    showPanel();
     setStopEnabled(false);
     try {
       var code = await readActiveCode();

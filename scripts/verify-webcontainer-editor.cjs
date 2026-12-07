@@ -39,7 +39,9 @@ async function runAndWait(page, expectText, label, viaTab) {
     exit: window.__ftcWcLastExit,
     error: window.__ftcWcLastError,
     output: document.querySelector('#ftc-wc-panel .ftc-wc-out')?.textContent || '',
-    visible: !document.getElementById('ftc-wc-panel')?.classList.contains('hidden')
+    visible: !document.getElementById('ftc-wc-panel')?.classList.contains('hidden'),
+    inBottomPanel: !!document.querySelector('.panel .content #ftc-wc-panel'),
+    tabActive: !!document.querySelector('[data-ftc-wc-panel-tab].checked')
   }));
   check(label + '：运行成功', r.exit === 0 && !r.error,
     'exit=' + r.exit + (r.error ? ' error=' + r.error : ''));
@@ -47,7 +49,8 @@ async function runAndWait(page, expectText, label, viaTab) {
   const okOut = norm(r.output).includes(norm(expectText));
   check(label + '：输出包含预期内容', okOut,
     okOut ? norm(r.output).slice(-220) : JSON.stringify(r.output.slice(-220)));
-  check(label + '：输出面板已打开', r.visible);
+  check(label + '：底部面板 WebContainer 标签已激活',
+    r.visible && r.inBottomPanel && r.tabActive, JSON.stringify(r));
 }
 
 (async () => {

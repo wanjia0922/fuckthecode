@@ -69,13 +69,15 @@ wasm example.wasm --invoke add 1 2   # 调用导出的函数
 - 当前编辑器代码通过 `editor.action.selectAll` + `editor.action.clipboardCopyAction` + `navigator.clipboard.readText()` 读取，剪贴板不可用时退化为读取可见行。
 - 从活动标签名 / 代码特征推断 `js / mjs / cjs / ts / mts / cts`，挂载 `package.json` 与 `index.<ext>` 到 WebContainer VFS。
 - JS 直接 `node index.js`；TS 优先用 Node 24 自带类型擦除 `node index.ts`，失败才 `npm install tsx` + `npx tsx` 回退。
-- 输出面板复用 VS Code 主题变量，剥掉 ANSI 颜色码；`server-ready` 事件会生成可点预览链接；停止会 kill 进程并 `teardown()`。
+- 输出复用 VS Code 底部面板：新增 `WebContainer` 标签与 `Terminal / Output` 并列，点运行按钮自动激活该标签并展开面板；用主题变量渲染，剥掉 ANSI 颜色码；`server-ready` 事件生成可点预览链接；停止会 kill 进程并 `teardown()`。
+- PWA 缓存：SW 新增独立 `ftc-wc-runtime-v2` 缓存，缓存 SDK 客户端、npm registry 与容器依赖响应，跨 SW 版本保留。
 - 验证：`scripts/verify-webcontainer-editor.cjs` 10/10 PASS（JS + TS 真实执行，退出码 0）。
 
 当前边界：
 
 - WebContainer 的 VFS 与 VS Code 工作区仍是两套文件系统，只同步「当前编辑器内容」，不是桌面端那种整个项目打开。
 - 读编辑器内容依赖剪贴板读权限；首次 boot 需联网从 StackBlitz CDN 拉 Node 运行时。
+- **运行时 iframe / wasm 仍会走 stackblitz.com / staticblitz.com**：它们由跨域 iframe 自己的 client 发起，本站 Service Worker 控制不到，无法直接写进本站 Cache Storage。缓存得住的是 SDK 客户端、npm registry 与容器依赖。要做到「运行时也完全本地缓存」，必须加一层同源反向代理（本地服务器或 Cloudflare Worker），把 `/headless` 与 staticblitz 资源代理到本站域下；实测纯 SW 代理 iframe 会让 WebContainer boot 卡住，已撤回。
 - JSX / TSX 暂不支持；原生 `.node` 插件、真实 socket、多端口服务仍不可用。
 
 完整桌面端等价需要 `FileSystemProvider` 把 VFS 暴露成工作区（见第 4、5 节），这是下一步。

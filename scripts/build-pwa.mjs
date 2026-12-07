@@ -479,6 +479,8 @@ const sw = `/* 由 scripts/build-pwa.mjs 生成，勿手改。版本 ${version} 
 const CACHE = '${cacheName}';
 // 用户安装的扩展文件存在独立的 Cache Storage，不随 SW 版本升级被清理。
 const USER_EXT_CACHE = 'ftc-user-ext-v1';
+// WebContainer 运行时（stackblitz / staticblitz）独立缓存，跨 SW 版本保留
+const WC_RUNTIME_CACHE = 'ftc-wc-runtime-v2';
 const USER_EXT_PREFIX = '/__ftc_ext__/';
 const PRECACHE = ${JSON.stringify(PRECACHE, null, 2)};
 
@@ -524,7 +526,7 @@ self.addEventListener('activate', event => {
     await self.clients.claim();
     const keys = await caches.keys();
     // ftc-user-ext-v1 存的是用户安装的扩展，必须跨 SW 版本保留
-    await Promise.all(keys.filter(k => k !== CACHE && k !== USER_EXT_CACHE).map(k => caches.delete(k)));
+    await Promise.all(keys.filter(k => k !== CACHE && k !== USER_EXT_CACHE && k !== WC_RUNTIME_CACHE && !/^ftc-wc-runtime-/.test(k)).map(k => caches.delete(k)));
     try { await precache(); } catch (err) { console.warn('[FTC SW] 预缓存失败:', err); }
   })());
 });
@@ -600,6 +602,28 @@ self.addEventListener('fetch', event => {
         return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
       return new Response('Not Found (FTC user extension)', { status: 404 });
+    })());
+    return;
+  }
+
+  // WebContainer 运行时：staticblitz wasm/js + 由容器进程发起的 npm 请求。
+  const h = url.hostname;
+  const isWcRuntime = h === 'stackblitz.com' || h === 'w-credentialless-staticblitz.com' ||
+    h.endsWith('.staticblitz.com') || h === 'registry.npmjs.org';
+  if (req.method === 'GET' && isWcRuntime) {
+    event.respondWith((async () => {
+      const cache = await caches.open(WC_RUNTIME_CACHE);
+      const hit = await cache.match(req);
+      if (hit) return hit;
+      try {
+        const res = await fetch(req);
+        if (res.ok || res.type === 'opaque') cache.put(req, res.clone()).catch(() => {});
+        return res;
+      } catch (e) {
+        const fallback = await cache.match(req, { ignoreSearch: true });
+        if (fallback) return fallback;
+        throw e;
+      }
     })());
     return;
   }
