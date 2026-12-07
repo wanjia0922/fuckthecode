@@ -104,7 +104,46 @@ async function openFileMenu(page) {
   check('Open Recent 显示保存的名称', recentLabels.includes('My Project'),
     JSON.stringify(recentLabels.filter(l => /Project|Untitled/.test(l))));
 
+  // Welcome 页 Recent 也用书签名称（用模拟条目验证精确映射）
+  await closeMenus(page);
+  await page.evaluate(() => {
+    const api = window.FTCWorkspace;
+    const fakeKey = 'workspace:vscode-userdata:/User/Workspaces/Untitled-999999.code-workspace';
+    api.save(fakeKey, 'Old Workspace', []);
+    let list = document.querySelector('.gettingStartedContainer .recently-opened ul');
+    if (!list) {
+      const host = document.createElement('div');
+      host.className = 'gettingStartedContainer';
+      const section = document.createElement('div');
+      section.className = 'recently-opened';
+      list = document.createElement('ul');
+      section.appendChild(list);
+      host.appendChild(section);
+      host.id = 'ftc-fake-welcome';
+      (document.querySelector('.monaco-workbench') || document.body).appendChild(host);
+    }
+    const li = document.createElement('li');
+    li.id = 'ftc-fake-recent';
+    li.innerHTML = '<button class="button-link" title="' + fakeKey + '">Untitled (Workspace)</button>' +
+      '<span class="path detail" title="/User/Workspaces">/User/Workspaces</span>';
+    list.appendChild(li);
+    const arr = api.list().map(x => x.key === fakeKey ? Object.assign({}, x, { updatedAt: 1 }) : x);
+    localStorage.setItem('ftc.workspaceBookmarks', JSON.stringify(arr));
+  });
+  await page.evaluate(() => window.FTCWorkspaceUI && window.FTCWorkspaceUI.refresh());
+  await page.waitForTimeout(300);
+  const welcomeLabel = await page.locator('#ftc-fake-recent .button-link').textContent().catch(() => '');
+  check('Welcome Recent 显示书签名称', (welcomeLabel || '').trim() === 'Old Workspace', welcomeLabel);
+  await page.evaluate(() => {
+    const li = document.getElementById('ftc-fake-recent');
+    if (li && li.parentNode) li.parentNode.removeChild(li);
+    const api = window.FTCWorkspace;
+    api.remove('workspace:vscode-userdata:/User/Workspaces/Untitled-999999.code-workspace');
+  });
+  await page.waitForTimeout(600);
+
   // 菜单 hover 只激活一项：先让原生项亮起来，再移到注入项
+  await openFileMenu(page);
   const saveItem = page.locator('.action-label[aria-label="Save Workspace Name..."]').first();
   await page.locator('.action-label[aria-label="Save As..."]').first().hover();
   await page.waitForTimeout(250);
@@ -120,7 +159,7 @@ async function openFileMenu(page) {
       focused: ul.querySelectorAll('li.action-item.focused').length,
       nativeBg: bg(native),
       ownBg: bg(own),
-      flag: document.body.classList.contains('ftc-ws-menu-hover')
+      flag: document.body.classList.contains('ftc-menu-injected-hover')
     };
   });
   check('hover 时只激活一个菜单项',

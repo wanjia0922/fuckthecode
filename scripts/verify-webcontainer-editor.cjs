@@ -23,12 +23,16 @@ async function newFileAndType(page, code) {
   await page.waitForTimeout(600);
 }
 
-async function runAndWait(page, expectText, label) {
+async function runAndWait(page, expectText, label, viaTab) {
   await page.evaluate(() => {
     window.__ftcWcLastExit = undefined;
     window.__ftcWcLastError = undefined;
   });
-  await page.evaluate(() => window.FTCWebContainer.run());
+  if (viaTab) {
+    await page.locator('.tab.active a.ftc-wc-tab-run').first().click();
+  } else {
+    await page.evaluate(() => window.FTCWebContainer.run());
+  }
   await page.waitForFunction(() => window.__ftcWcLastExit !== undefined ||
     window.__ftcWcLastError !== undefined, null, { timeout: 180000 });
   const r = await page.evaluate(() => ({
@@ -70,6 +74,34 @@ async function runAndWait(page, expectText, label) {
   await page.waitForTimeout(900);
   check('File 菜单出现 Run in WebContainer...',
     await page.locator('.action-label[aria-label="Run in WebContainer..."]').count() === 1);
+  // 鼠标从原生项滑到注入项，只允许一个高亮
+  const nativeItem = page.locator('.action-label[aria-label="Save As..."]').first();
+  const wcItem = page.locator('.action-label[aria-label="Run in WebContainer..."]').first();
+  const nb = await nativeItem.boundingBox();
+  const wb = await wcItem.boundingBox();
+  if (nb && wb) {
+    await page.mouse.move(nb.x + nb.width / 2, nb.y + nb.height / 2);
+    await page.waitForTimeout(180);
+    await page.mouse.move(wb.x + wb.width / 2, wb.y + wb.height / 2, { steps: 10 });
+    await page.waitForTimeout(350);
+  }
+  const hover = await wcItem.evaluate(el => {
+    const ul = el.closest('.actions-container');
+    const native = [...ul.querySelectorAll('a.action-menu-item:not(.ftc-menu-item)')]
+      .find(a => ((a.querySelector('.action-label') || {}).textContent || '').trim() === 'Save As...');
+    const bg = n => n ? getComputedStyle(n).backgroundColor : 'none';
+    return {
+      nativeBg: bg(native), ownBg: bg(el.closest('a.action-menu-item')),
+      focused: ul.querySelectorAll('li.action-item.focused').length,
+      focusedLabels: [...ul.querySelectorAll('li.action-item.focused')]
+        .map(li => ((li.querySelector('.action-label') || {}).textContent || '').trim()),
+      flag: document.body.classList.contains('ftc-menu-injected-hover')
+    };
+  });
+  check('hover WebContainer 菜单项时只亮一个',
+    /rgba\(0, 0, 0, 0\)|transparent/.test(hover.nativeBg) &&
+    !/rgba\(0, 0, 0, 0\)|transparent/.test(hover.ownBg) &&
+    hover.focused === 1 && hover.flag, JSON.stringify(hover));
   await page.keyboard.press('Escape');
   await page.waitForTimeout(300);
 
@@ -77,7 +109,9 @@ async function runAndWait(page, expectText, label) {
   await runAndWait(page, 'Hello from editor', 'JS');
 
   await newFileAndType(page, 'const n: number = 42;\nconsole.log("TS result:", n + 1);\n');
-  await runAndWait(page, 'TS result: 43', 'TS');
+  check('TS 编辑器标签出现运行按钮',
+    await page.locator('.tab.active a.ftc-wc-tab-run').count() === 1);
+  await runAndWait(page, 'TS result: 43', 'TS', true);
 
   check('无页面致命错误', errors.length === 0, errors.slice(0, 2).join(' | '));
 

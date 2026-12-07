@@ -73,10 +73,10 @@
       '}',
       // 原生 Menu 实例不认识注入项，鼠标移到注入项时它不会把焦点从原生效项挪走。
       // 用 body 上的标记 + !important 压掉 VS Code 写的内联高亮，保证只亮一个。
-      'body.ftc-ws-menu-hover .monaco-menu-container li.action-item > a.action-menu-item:not(.ftc-ws-item),',
-      'body.ftc-ws-menu-hover .monaco-menu-container li.action-item > a.action-menu-item:not(.ftc-ws-item) .action-label,',
-      'body.ftc-ws-menu-hover .monaco-menu-container li.action-item > a.action-menu-item:not(.ftc-ws-item) .menu-item-check,',
-      'body.ftc-ws-menu-hover .monaco-menu-container li.action-item > a.action-menu-item:not(.ftc-ws-item) .submenu-indicator{',
+      'body.ftc-menu-injected-hover .monaco-menu-container li.action-item > a.action-menu-item:not(.ftc-menu-item),',
+      'body.ftc-menu-injected-hover .monaco-menu-container li.action-item > a.action-menu-item:not(.ftc-menu-item) .action-label,',
+      'body.ftc-menu-injected-hover .monaco-menu-container li.action-item > a.action-menu-item:not(.ftc-menu-item) .menu-item-check,',
+      'body.ftc-menu-injected-hover .monaco-menu-container li.action-item > a.action-menu-item:not(.ftc-menu-item) .submenu-indicator{',
       '  background:transparent !important;',
       '  color:var(--vscode-menu-foreground,#cccccc) !important;',
       '  outline:none !important;',
@@ -136,7 +136,7 @@
   }
 
   function closeMenu(mc, ul) {
-    document.body.classList.remove('ftc-ws-menu-hover');
+    document.body.classList.remove('ftc-menu-injected-hover');
     if (!mc) return;
     // 必须走 VS Code 自己的 hide 流程。直接 removeChild 只会删掉 DOM，
     // ContextView 内部还持有这个容器引用，下一次右键会被它当成「关闭」吞掉。
@@ -169,7 +169,7 @@
     li.tabIndex = -1;
     li.setAttribute(ITEM_ATTR, item.cmd || item.action);
     var a = document.createElement('a');
-    a.className = 'action-menu-item ftc-ws-item';
+    a.className = 'action-menu-item ftc-ws-item ftc-menu-item';
     a.setAttribute('role', 'menuitem');
     a.setAttribute('tabindex', '0');
     a.setAttribute('aria-checked', '');
@@ -188,12 +188,12 @@
 
     // 注入项不在原生 Menu 实例里，原生 hover 逻辑不认它，自己补 focused。
     a.addEventListener('mouseenter', function () {
-      document.body.classList.add('ftc-ws-menu-hover');
+      document.body.classList.add('ftc-menu-injected-hover');
       clearMenuHover(ul);
       li.classList.add('focused');
     });
     a.addEventListener('mouseleave', function () {
-      document.body.classList.remove('ftc-ws-menu-hover');
+      document.body.classList.remove('ftc-menu-injected-hover');
       li.classList.remove('focused');
     });
     a.addEventListener('click', function (ev) {
@@ -364,6 +364,68 @@
     });
   }
 
+  function keyToken(entry) {
+    var k = String(entry && entry.key || '');
+    var m = /Untitled-\d+\.code-workspace/i.exec(k);
+    if (m) return m[0];
+    k = k.replace(/^(workspace|folder):/, '');
+    var parts = k.split(/[\\/]/).filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : k;
+  }
+
+  function refreshWelcomeRecent(api, all) {
+    var list = document.querySelector('.gettingStartedContainer .recently-opened ul');
+    if (!list) return;
+    var items = Array.prototype.slice.call(list.querySelectorAll('li'));
+    var untitled = [];
+    var used = {};
+    items.forEach(function (li) {
+      var btn = li.querySelector('button.button-link');
+      var path = li.querySelector('.path.detail');
+      if (!btn) return;
+      var orig = btn.getAttribute(ORIG_TEXT);
+      var text = orig === null ? (btn.textContent || '').trim() : orig.trim();
+      if (text !== UNTITLED) return;
+      untitled.push({ btn: btn, fingerprint: [
+        btn.getAttribute('title') || '',
+        path && path.getAttribute('title') || '',
+        path && path.textContent || ''
+      ].join(' ') });
+    });
+    if (!untitled.length) return;
+
+    var candidates = all.filter(function (x) { return x.key !== api.currentKey(); });
+    candidates.sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); });
+
+    untitled.forEach(function (item, i) {
+      var entry = null;
+      for (var j = 0; j < candidates.length; j++) {
+        var token = keyToken(candidates[j]);
+        if (token && item.fingerprint.indexOf(token) >= 0 && !used[candidates[j].key]) {
+          entry = candidates[j];
+          used[entry.key] = 1;
+          break;
+        }
+      }
+      if (!entry) {
+        for (var k = 0; k < candidates.length; k++) {
+          if (!used[candidates[k].key]) {
+            entry = candidates[k];
+            used[entry.key] = 1;
+            break;
+          }
+        }
+      }
+      if (!entry) return;
+      if (!item.btn.hasAttribute(FTC_TEXT)) {
+        remember(item.btn);
+        item.btn.setAttribute(FTC_TEXT, '1');
+      }
+      applyName(item.btn, entry.name, true);
+      item.btn.setAttribute(RECENT_KEY, entry.key);
+    });
+  }
+
   function refreshWorkspaceLabels(api) {
     var key = api && api.currentKey ? api.currentKey() : '';
     var entry = key && api.get ? api.get(key) : null;
@@ -397,6 +459,7 @@
     });
 
     refreshRecentMenu(api, all);
+    refreshWelcomeRecent(api, all);
   }
 
   var STATUS_ID = 'ftc-ws-status-name';
@@ -456,6 +519,8 @@
       new MutationObserver(patchAll).observe(document.body, { childList: true, subtree: true });
     }
   }
+
+  window.FTCWorkspaceUI = { refresh: function () { refreshWorkspaceLabels(window.FTCWorkspace); } };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();

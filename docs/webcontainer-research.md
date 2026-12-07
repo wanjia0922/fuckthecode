@@ -62,7 +62,7 @@ wasm example.wasm --invoke add 1 2   # 调用导出的函数
 
 ### 0.2 编辑器内集成（2026-12-07，分支 `feature/webcontainer-node-runtime`）
 
-独立实验台已接进当前 VS Code Web 编辑器，入口有三个：状态栏 `Run TS/JS`、File 菜单 `Run in WebContainer...`、`Ctrl+Alt+R`；调试也可直接调 `window.FTCWebContainer.run()`。
+独立实验台已接进当前 VS Code Web 编辑器，入口有四个：JS/TS 编辑器标签上的运行按钮、状态栏 `Run TS/JS`、File 菜单 `Run in WebContainer...`、`Ctrl+Alt+R`；调试也可直接调 `window.FTCWebContainer.run()`。
 
 实现要点：
 

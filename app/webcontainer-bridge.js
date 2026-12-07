@@ -17,6 +17,7 @@
   var PANEL_ID = 'ftc-wc-panel';
   var STATUS_ID = 'ftc-wc-run';
   var ITEM_ATTR = 'data-ftc-wc-run';
+  var TAB_ATTR = 'data-ftc-wc-tab-run';
   var SEP_ATTR = 'data-ftc-wc-sep';
 
   var wc = null;
@@ -79,7 +80,18 @@
       '  background:transparent;cursor:pointer;font:inherit;font-size:12px;',
       '  color:var(--vscode-statusBar-foreground,var(--vscode-foreground));',
       '}',
-      '#' + STATUS_ID + ':hover{background:var(--vscode-statusBarItem-hoverBackground,rgba(255,255,255,.12));}'
+      '#' + STATUS_ID + ':hover{background:var(--vscode-statusBarItem-hoverBackground,rgba(255,255,255,.12));}',
+      '.tab-actions a.ftc-wc-tab-run{color:var(--vscode-icon-foreground,var(--vscode-foreground)) !important;',
+      '  font-size:14px;line-height:1;}',
+      'body.ftc-menu-injected-hover .monaco-menu-container li.action-item > a.action-menu-item:not(.ftc-menu-item),',
+      'body.ftc-menu-injected-hover .monaco-menu-container li.action-item > a.action-menu-item:not(.ftc-menu-item) .action-label,',
+      'body.ftc-menu-injected-hover .monaco-menu-container li.action-item > a.action-menu-item:not(.ftc-menu-item) .menu-item-check,',
+      'body.ftc-menu-injected-hover .monaco-menu-container li.action-item > a.action-menu-item:not(.ftc-menu-item) .submenu-indicator{',
+      '  background:transparent !important;',
+      '  color:var(--vscode-menu-foreground,#cccccc) !important;',
+      '  outline:none !important;',
+      '  border-color:transparent !important;',
+      '}'
     ].join('\n');
     document.head.appendChild(s);
   }
@@ -159,7 +171,7 @@
     li.setAttribute('role', 'presentation');
     li.setAttribute(ITEM_ATTR, 'run');
     var a = document.createElement('a');
-    a.className = 'action-menu-item ftc-wc-item';
+    a.className = 'action-menu-item ftc-wc-item ftc-menu-item';
     a.setAttribute('role', 'menuitem');
     a.setAttribute('tabindex', '0');
     a.setAttribute('aria-checked', '');
@@ -167,16 +179,35 @@
       '<span class="action-label" aria-label="Run in WebContainer...">Run in WebContainer...</span>' +
       '<span class="keybinding">Ctrl+Alt+R</span>';
     li.appendChild(a);
-    a.addEventListener('mouseenter', function () {
+    function clearNativeFocus() {
       Array.prototype.forEach.call(ul.querySelectorAll('li.action-item'), function (x) {
+        if (x === li || x.querySelector('.ftc-menu-item')) return;
         x.classList.remove('focused');
+        var first = x.firstElementChild;
+        if (!first || first.tagName !== 'A') return;
+        [first].concat(Array.prototype.slice.call(first.children)).forEach(function (n) {
+          ['background-color', 'color', 'outline', 'outline-offset'].forEach(function (p) {
+            n.style.removeProperty(p);
+          });
+        });
       });
+    }
+    a.addEventListener('mouseenter', function () {
+      document.body.classList.add('ftc-menu-injected-hover');
+      clearNativeFocus();
       li.classList.add('focused');
+      // 原生 Menu 在 mouseover 之后还会把焦点挪回它认识的第一项，补一帧。
+      requestAnimationFrame(clearNativeFocus);
     });
-    a.addEventListener('mouseleave', function () { li.classList.remove('focused'); });
+    a.addEventListener('mousemove', clearNativeFocus);
+    a.addEventListener('mouseleave', function () {
+      document.body.classList.remove('ftc-menu-injected-hover');
+      li.classList.remove('focused');
+    });
     a.addEventListener('click', function (ev) {
       ev.preventDefault();
       ev.stopPropagation();
+      document.body.classList.remove('ftc-menu-injected-hover');
       var mc = ul.closest('.monaco-menu-container');
       if (mc) mc.dispatchEvent(new KeyboardEvent('keydown', {
         key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true
@@ -184,6 +215,33 @@
       run();
     }, true);
     return li;
+  }
+
+  function patchEditorTab() {
+    var tab = document.querySelector('.tabs-container .tab.active');
+    if (!tab) return;
+    var label = tab.querySelector('.label-name');
+    var name = label ? (label.textContent || '').trim() : '';
+    if (!/\.(js|mjs|cjs|jsx|ts|mts|cts|tsx)$/i.test(name) && !/^Untitled-\d+$/.test(name)) return;
+    var ul = tab.querySelector('.tab-actions ul.actions-container');
+    if (!ul || ul.querySelector('[' + TAB_ATTR + ']')) return;
+    var li = document.createElement('li');
+    li.className = 'action-item';
+    li.setAttribute('role', 'presentation');
+    li.setAttribute(TAB_ATTR, 'run');
+    var a = document.createElement('a');
+    a.className = 'action-label codicon codicon-play ftc-wc-tab-run';
+    a.setAttribute('role', 'button');
+    a.setAttribute('tabindex', '0');
+    a.setAttribute('aria-label', 'Run in WebContainer');
+    a.title = '用 WebContainer 运行当前文件';
+    a.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      run();
+    }, true);
+    li.appendChild(a);
+    ul.insertBefore(li, ul.firstChild);
   }
 
   function patchFileMenu(ul) {
@@ -347,6 +405,7 @@
 
   function patchAll() {
     ensureStatusButton();
+    patchEditorTab();
     var uls = document.querySelectorAll('.monaco-menu-container .actions-container');
     Array.prototype.forEach.call(uls, patchFileMenu);
   }
