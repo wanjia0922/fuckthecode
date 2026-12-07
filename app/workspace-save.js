@@ -121,18 +121,47 @@
     }) || null;
   }
 
+  function clearInlineFocus(li) {
+    var a = li.firstElementChild;
+    if (!a || a.tagName !== 'A') return;
+    var nodes = [a].concat(Array.prototype.slice.call(a.children));
+    nodes.forEach(function (n) {
+      ['background-color', 'color', 'outline', 'outline-offset'].forEach(function (p) {
+        n.style.removeProperty(p);
+      });
+    });
+  }
+
   function clearMenuHover(ul) {
     Array.prototype.forEach.call(ul.querySelectorAll('li.action-item'), function (li) {
       li.classList.remove('focused');
-      var a = li.firstElementChild;
-      if (!a || a.tagName !== 'A') return;
-      var nodes = [a].concat(Array.prototype.slice.call(a.children));
-      nodes.forEach(function (n) {
-        ['background-color', 'color', 'outline', 'outline-offset'].forEach(function (p) {
-          n.style.removeProperty(p);
-        });
-      });
+      clearInlineFocus(li);
     });
+  }
+
+  // 只清原生项，保留当前注入项。原生 Menu 在 mouseover 之后会把焦点挪回
+  // 它认识的第一项，所以必须在冒泡阶段再补一刀。
+  function clearNativeMenuFocus(ul, keepLi) {
+    if (!ul) return;
+    Array.prototype.forEach.call(ul.querySelectorAll('li.action-item'), function (li) {
+      if (li === keepLi || li.querySelector('.ftc-menu-item')) return;
+      li.classList.remove('focused');
+      clearInlineFocus(li);
+    });
+  }
+
+  function onMenuMouseOver(e) {
+    var t = e.target;
+    if (!t || !t.closest) return;
+    var mc = t.closest('.monaco-menu-container');
+    if (!mc) { document.body.classList.remove('ftc-menu-injected-hover'); return; }
+    var a = t.closest('a.action-menu-item');
+    if (a && a.classList.contains('ftc-menu-item')) {
+      document.body.classList.add('ftc-menu-injected-hover');
+      clearNativeMenuFocus(a.closest('.actions-container'), a.parentElement);
+    } else {
+      document.body.classList.remove('ftc-menu-injected-hover');
+    }
   }
 
   function closeMenu(mc, ul) {
@@ -247,12 +276,11 @@
     var saveLi = findLi(ul, 'Save');
     if (!saveLi) return false;
 
-    // 分隔线：Add Folder 之前（分组起点）+ Duplicate 之后（与 Save 组隔开）
-    var beforeSep = ul.querySelector('[' + SEP_ATTR + '="file-before"]');
-    if (!beforeSep) {
-      beforeSep = makeSeparator('file-before');
-      ul.insertBefore(beforeSep, findLi(ul, 'Add Folder to Workspace...') || saveLi);
-    }
+    // Add Folder 之前原生已经有一条分隔线，别再插；旧版本插过的清掉。
+    Array.prototype.forEach.call(ul.querySelectorAll('[' + SEP_ATTR + '="file-before"]'), function (e) {
+      if (e.parentNode) e.parentNode.removeChild(e);
+    });
+    // 只在 Save 组之前补一条，把命名项和原生 Save 组隔开。
     var afterSep = ul.querySelector('[' + SEP_ATTR + '="file-after"]');
     if (!afterSep) {
       afterSep = makeSeparator('file-after');
@@ -284,11 +312,10 @@
       findLi(ul, 'Remove Folder from Workspace') || findLi(ul, 'Open Folder Settings');
     if (!refLi) return false;
 
-    var sep = ul.querySelector('[' + SEP_ATTR + '="ctx"]');
-    if (!sep) {
-      sep = makeSeparator('ctx');
-      ul.insertBefore(sep, refLi);
-    }
+    // 右键菜单里原生已有分隔线，别再插；旧版本插过的清掉。
+    Array.prototype.forEach.call(ul.querySelectorAll('[' + SEP_ATTR + '="ctx"]'), function (e) {
+      if (e.parentNode) e.parentNode.removeChild(e);
+    });
     CTX_ITEMS.forEach(function (item) {
       var exists = Array.prototype.some.call(ul.querySelectorAll('[' + ITEM_ATTR + ']'), function (li) {
         var a = li.querySelector('.action-label');
@@ -511,6 +538,9 @@
 
   function start() {
     patchAll();
+    // 捕获 + 冒泡各挂一次：捕获先于 VS Code 清场，冒泡压住它随后补回来的焦点。
+    document.addEventListener('mouseover', onMenuMouseOver, true);
+    document.addEventListener('mouseover', onMenuMouseOver, false);
     setInterval(patchAll, 400);
     // 状态栏/标题刷新不能挂到 observer 上 —— 改 DOM 会自触发，死循环把页面拖死。
     setInterval(refreshStatus, 1500);

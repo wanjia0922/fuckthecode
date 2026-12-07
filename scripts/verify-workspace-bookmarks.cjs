@@ -72,6 +72,25 @@ async function openFileMenu(page) {
   await openFileMenu(page);
   const nameItem = page.locator('.action-label[aria-label="Save Workspace Name..."]').first();
   check('File 菜单出现 Save Workspace Name...', await nameItem.count() === 1, String(await nameItem.count()));
+  const fileShape = await nameItem.evaluate(el => {
+    const ul = el.closest('.actions-container');
+    const rows = [...ul.children].map(li => ({
+      sep: !!li.querySelector('a.separator'),
+      label: (li.querySelector('.action-label')?.textContent || '').trim(),
+      injected: !!li.querySelector('.ftc-menu-item')
+    }));
+    let adjacent = 0;
+    for (let i = 1; i < rows.length; i++) if (rows[i].sep && rows[i - 1].sep) adjacent++;
+    const labels = rows.filter(r => !r.sep).map(r => r.label);
+    return {
+      adjacent,
+      dupes: labels.filter((l, i) => l && labels.indexOf(l) !== i),
+      injected: rows.filter(r => r.injected).map(r => r.label)
+    };
+  });
+  check('File 菜单无重复分隔线/重复项',
+    fileShape.adjacent === 0 && fileShape.dupes.length === 0 && fileShape.injected.length === 3,
+    JSON.stringify(fileShape));
   await nameItem.click();
   await page.waitForTimeout(500);
   check('命名弹窗出现（非系统保存框）', await page.locator('#ftc-ws-name-modal.show').count() === 1);
@@ -159,11 +178,14 @@ async function openFileMenu(page) {
       focused: ul.querySelectorAll('li.action-item.focused').length,
       nativeBg: bg(native),
       ownBg: bg(own),
+      focusedLabels: [...ul.querySelectorAll('li.action-item.focused')]
+        .map(li => ((li.querySelector('.action-label') || {}).textContent || '').trim()),
       flag: document.body.classList.contains('ftc-menu-injected-hover')
     };
   });
   check('hover 时只激活一个菜单项',
-    focused.focused === 1 && focused.flag &&
+    focused.focusedLabels.length === 1 && focused.focusedLabels[0] === 'Save Workspace Name...' &&
+    focused.flag &&
     /rgba\(0, 0, 0, 0\)|transparent/.test(focused.nativeBg) &&
     !/rgba\(0, 0, 0, 0\)|transparent/.test(focused.ownBg),
     JSON.stringify(focused));
@@ -243,6 +265,28 @@ async function openFileMenu(page) {
   check('右键菜单出现工作区命名入口',
     ctxLabels.includes('Save Workspace Name...') && ctxLabels.includes('Rename Workspace Name...'),
     JSON.stringify(ctxLabels));
+  const ctxShape = await page.evaluate(() => {
+    const ul = [...document.querySelectorAll('.monaco-menu-container .actions-container')]
+      .find(u => [...u.querySelectorAll('.action-label')]
+        .some(a => (a.textContent || '').trim() === 'Rename Workspace Name...'));
+    if (!ul) return { adjacent: -1, dupes: ['NO_MENU'], injected: [] };
+    const rows = [...ul.children].map(li => ({
+      sep: !!li.querySelector('a.separator'),
+      label: (li.querySelector('.action-label')?.textContent || '').trim(),
+      injected: !!li.querySelector('.ftc-menu-item')
+    }));
+    let adjacent = 0;
+    for (let i = 1; i < rows.length; i++) if (rows[i].sep && rows[i - 1].sep) adjacent++;
+    const labels = rows.filter(r => !r.sep).map(r => r.label);
+    return {
+      adjacent,
+      dupes: labels.filter((l, i) => l && labels.indexOf(l) !== i),
+      injected: rows.filter(r => r.injected).map(r => r.label)
+    };
+  });
+  check('右键菜单无重复分隔线/重复项',
+    ctxShape.adjacent === 0 && ctxShape.dupes.length === 0 && ctxShape.injected.length === 2,
+    JSON.stringify(ctxShape));
 
   // 文件夹只保留根文件夹名，不要拼接整棵树的路径
   const cleanPage = await ctx.newPage();

@@ -254,13 +254,10 @@
       return a && (a.textContent || '').trim() === 'Add Folder to Workspace...';
     }) || ul.querySelector('li.action-item');
     if (!ref) return;
-    var sep = document.createElement('li');
-    sep.className = 'action-item disabled';
-    sep.setAttribute('role', 'presentation');
-    sep.setAttribute(SEP_ATTR, 'wc');
-    sep.innerHTML = '<a class="action-label separator disabled" role="presentation" ' +
-      'aria-disabled="true" tabindex="-1" style="border-bottom-color:var(--vscode-menu-separatorBackground)"></a>';
-    ul.insertBefore(sep, ref);
+    // 原生菜单在 Open Recent 与 Add Folder 之间已有分隔线，不要重复插。
+    Array.prototype.forEach.call(ul.querySelectorAll('[' + SEP_ATTR + '="wc"]'), function (e) {
+      if (e.parentNode) e.parentNode.removeChild(e);
+    });
     ul.insertBefore(makeMenuItem(ul), ref);
   }
 
