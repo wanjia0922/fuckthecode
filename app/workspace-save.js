@@ -21,6 +21,7 @@
   var ITEM_ATTR = 'data-ftc-ws-cmd';
   var SEP_ATTR = 'data-ftc-ws-sep';
   var STYLE_ID = 'ftc-ws-menu-style';
+  var HOVER_CLASS = 'ftc-hover-active';
   var ORIG_TEXT = 'data-ftc-original-text';
   var ORIG_ARIA = 'data-ftc-original-aria';
   var FTC_TEXT = 'data-ftc-text-node';
@@ -81,6 +82,26 @@
       '  color:var(--vscode-menu-foreground,#cccccc) !important;',
       '  outline:none !important;',
       '  border-color:transparent !important;',
+      '}',
+      'body.ftc-menu-hover-any .monaco-menu-container li.action-item:not(' + HOVER_CLASS + ') > a.action-menu-item,',
+      'body.ftc-menu-hover-any .monaco-menu-container li.action-item:not(' + HOVER_CLASS + ') > a.action-menu-item .action-label,',
+      'body.ftc-menu-hover-any .monaco-menu-container li.action-item:not(' + HOVER_CLASS + ') > a.action-menu-item .menu-item-check,',
+      'body.ftc-menu-hover-any .monaco-menu-container li.action-item:not(' + HOVER_CLASS + ') > a.action-menu-item .submenu-indicator{',
+      '  background:transparent !important;',
+      '  color:var(--vscode-menu-foreground,#cccccc) !important;',
+      '  outline:none !important;',
+      '  border-color:transparent !important;',
+      '}',
+      // VS Code 的 Menu 用索引定位焦点，注入 li 会让原生项高亮错位。
+      // 这里接管所有菜单项的视觉高亮：只认鼠标真正经过的那一项。
+      'body.ftc-menu-hover-any .monaco-menu-container li.action-item.' + HOVER_CLASS + ' > a.action-menu-item,',
+      'body.ftc-menu-hover-any .monaco-menu-container li.action-item.' + HOVER_CLASS + ' > a.action-menu-item .action-label,',
+      'body.ftc-menu-hover-any .monaco-menu-container li.action-item.' + HOVER_CLASS + ' > a.action-menu-item .menu-item-check,',
+      'body.ftc-menu-hover-any .monaco-menu-container li.action-item.' + HOVER_CLASS + ' > a.action-menu-item .submenu-indicator{',
+      '  background:var(--vscode-menu-selectionBackground,#094771) !important;',
+      '  color:var(--vscode-menu-selectionForeground,#ffffff) !important;',
+      '  outline:1px solid var(--vscode-menu-selectionBorder,transparent) !important;',
+      '  outline-offset:-1px !important;',
       '}',
       '#' + 'ftc-ws-status-name{',
       '  display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;',
@@ -150,12 +171,22 @@
     });
   }
 
+  function clearHoverMarks() {
+    document.body.classList.remove('ftc-menu-hover-any');
+    Array.prototype.forEach.call(document.querySelectorAll('.monaco-menu-container li.' + HOVER_CLASS), function (li) {
+      li.classList.remove(HOVER_CLASS);
+    });
+  }
+
   function onMenuMouseOver(e) {
     var t = e.target;
     if (!t || !t.closest) return;
     var mc = t.closest('.monaco-menu-container');
-    if (!mc) { document.body.classList.remove('ftc-menu-injected-hover'); return; }
+    if (!mc) { clearHoverMarks(); return; }
     var a = t.closest('a.action-menu-item');
+    clearHoverMarks();
+    document.body.classList.add('ftc-menu-hover-any');
+    if (a) a.parentElement.classList.add(HOVER_CLASS);
     if (a && a.classList.contains('ftc-menu-item')) {
       document.body.classList.add('ftc-menu-injected-hover');
       clearNativeMenuFocus(a.closest('.actions-container'), a.parentElement);
@@ -164,8 +195,16 @@
     }
   }
 
+  function onMenuMouseOut(e) {
+    var rel = e.relatedTarget;
+    if (rel && rel.closest && rel.closest('.monaco-menu-container')) return;
+    clearHoverMarks();
+    document.body.classList.remove('ftc-menu-injected-hover');
+  }
+
   function closeMenu(mc, ul) {
     document.body.classList.remove('ftc-menu-injected-hover');
+    clearHoverMarks();
     if (!mc) return;
     // 必须走 VS Code 自己的 hide 流程。直接 removeChild 只会删掉 DOM，
     // ContextView 内部还持有这个容器引用，下一次右键会被它当成「关闭」吞掉。
@@ -541,6 +580,7 @@
     // 捕获 + 冒泡各挂一次：捕获先于 VS Code 清场，冒泡压住它随后补回来的焦点。
     document.addEventListener('mouseover', onMenuMouseOver, true);
     document.addEventListener('mouseover', onMenuMouseOver, false);
+    document.addEventListener('mouseout', onMenuMouseOut, false);
     setInterval(patchAll, 400);
     // 状态栏/标题刷新不能挂到 observer 上 —— 改 DOM 会自触发，死循环把页面拖死。
     setInterval(refreshStatus, 1500);

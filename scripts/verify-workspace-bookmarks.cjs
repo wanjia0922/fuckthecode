@@ -189,6 +189,27 @@ async function openFileMenu(page) {
     /rgba\(0, 0, 0, 0\)|transparent/.test(focused.nativeBg) &&
     !/rgba\(0, 0, 0, 0\)|transparent/.test(focused.ownBg),
     JSON.stringify(focused));
+
+  // 鼠标移到原生 Save：之前会错亮到 Share，这里必须只亮 Save
+  await page.locator('.action-label[aria-label="Save"]').first().hover();
+  await page.waitForTimeout(300);
+  const saveHover = await page.evaluate(() => {
+    const ul = document.querySelector('.action-label[aria-label="Save"]')?.closest('.actions-container');
+    if (!ul) return { error: 'no menu' };
+    const marked = [...ul.querySelectorAll('li.ftc-hover-active')]
+      .map(li => ((li.querySelector('.action-label') || {}).textContent || '').trim());
+    const bg = label => {
+      const a = [...ul.querySelectorAll('a.action-menu-item')]
+        .find(x => ((x.querySelector('.action-label') || {}).textContent || '').trim() === label);
+      return a ? getComputedStyle(a).backgroundColor : 'none';
+    };
+    return { marked, save: bg('Save'), share: bg('Share') };
+  });
+  check('hover Save 只高亮 Save',
+    saveHover.marked.length === 1 && saveHover.marked[0] === 'Save' &&
+    !/rgba\(0, 0, 0, 0\)|transparent/.test(saveHover.save) &&
+    /rgba\(0, 0, 0, 0\)|transparent/.test(saveHover.share),
+    JSON.stringify(saveHover));
   await closeMenus(page);
 
   // 命名后仍能右键，且点击重命名后不残留遮挡层
