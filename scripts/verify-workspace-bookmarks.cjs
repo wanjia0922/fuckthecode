@@ -262,6 +262,27 @@ async function openFileMenu(page) {
   check('重新打开后工作区名称仍生效', (reopenedTitle || '').trim() === 'My Project', reopenedTitle);
   await entry.close();
 
+  // 首页 / 无工作区状态：Welcome Recent 和 Open Recent 也必须显示书签名称。
+  // 这是用户截图里的场景：URL 是 /vscode/index.html，没有打开工作区，
+  // 但 Recent 里全是 Untitled (Workspace)。
+  const welcomePage = await ctx.newPage();
+  await welcomePage.goto(ORIGIN + '/vscode/index.html', { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await welcomePage.waitForTimeout(10000);
+  const welcomeRecent = await welcomePage.locator('.gettingStartedContainer .recently-opened .button-link').first()
+    .textContent().catch(() => '');
+  check('首页 Welcome Recent 显示保存的名称', (welcomeRecent || '').trim() === 'My Project', welcomeRecent);
+  await closeMenus(welcomePage);
+  await openFileMenu(welcomePage);
+  await welcomePage.locator('.monaco-menu-container .action-label[aria-label="Open Recent"]').first().hover();
+  await welcomePage.waitForTimeout(1000);
+  const homeRecentLabels = await welcomePage.evaluate(() =>
+    [...document.querySelectorAll('.monaco-menu-container .action-label')]
+      .map(a => (a.textContent || '').trim()));
+  check('首页 Open Recent 显示保存的名称', homeRecentLabels.includes('My Project'),
+    JSON.stringify(homeRecentLabels.filter(l => /Project|Untitled/.test(l))));
+  await closeMenus(welcomePage);
+  await welcomePage.close();
+
   // 状态栏重命名
   await page.locator('#ftc-ws-status-name').click();
   await page.waitForTimeout(500);

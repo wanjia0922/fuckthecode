@@ -388,14 +388,36 @@
 
   function restoreAllNames() {
     Array.prototype.forEach.call(document.querySelectorAll('[' + ORIG_TEXT + '],[' + ORIG_ARIA + ']'), function (n) {
-      var text = n.getAttribute(ORIG_TEXT);
-      if (n.hasAttribute(FTC_TEXT) && text !== null && n.textContent !== text) n.textContent = text;
-      var aria = n.getAttribute(ORIG_ARIA);
-      if (aria && n.getAttribute('aria-label') !== aria) n.setAttribute('aria-label', aria);
-      if (n.hasAttribute(ORIG_ARIA) && !aria) n.removeAttribute('aria-label');
-      n.removeAttribute(ORIG_TEXT); n.removeAttribute(ORIG_ARIA);
-      n.removeAttribute(FTC_TEXT); n.removeAttribute(RECENT_KEY);
-      n.removeAttribute('data-ftc-named');
+      restoreOne(n);
+    });
+  }
+
+  function restoreOne(n) {
+    var text = n.getAttribute(ORIG_TEXT);
+    if (n.hasAttribute(FTC_TEXT) && text !== null && n.textContent !== text) n.textContent = text;
+    var aria = n.getAttribute(ORIG_ARIA);
+    if (aria && n.getAttribute('aria-label') !== aria) n.setAttribute('aria-label', aria);
+    if (n.hasAttribute(ORIG_ARIA) && !aria) n.removeAttribute('aria-label');
+    n.removeAttribute(ORIG_TEXT); n.removeAttribute(ORIG_ARIA);
+    n.removeAttribute(FTC_TEXT); n.removeAttribute(RECENT_KEY);
+    n.removeAttribute('data-ftc-named');
+  }
+
+  function isRecentNamedNode(n) {
+    if (!n || !n.closest) return false;
+    if (n.hasAttribute(RECENT_KEY)) return true;
+    if (n.closest('.gettingStartedContainer .recently-opened')) return true;
+    var mc = n.closest('.monaco-menu-container');
+    return !!(mc && isOpenRecentContainer(mc));
+  }
+
+  // 没有打开工作区时，不能把 Recent 的书签名称一起恢复掉。
+  // 否则下面的 refreshRecentMenu / refreshWelcomeRecent 每轮都会重写同一批节点，
+  // MutationObserver 会再次触发 patchAll，形成死循环。
+  function restoreNonRecentNames() {
+    Array.prototype.forEach.call(document.querySelectorAll('[' + ORIG_TEXT + '],[' + ORIG_ARIA + ']'), function (n) {
+      if (isRecentNamedNode(n)) return;
+      restoreOne(n);
     });
   }
 
@@ -425,7 +447,7 @@
           a.setAttribute(FTC_TEXT, '1');
         }
         applyName(a, entry.name, true);
-        a.setAttribute(RECENT_KEY, entry.key);
+        if (a.getAttribute(RECENT_KEY) !== entry.key) a.setAttribute(RECENT_KEY, entry.key);
       });
     });
   }
@@ -488,42 +510,50 @@
         item.btn.setAttribute(FTC_TEXT, '1');
       }
       applyName(item.btn, entry.name, true);
-      item.btn.setAttribute(RECENT_KEY, entry.key);
+      if (item.btn.getAttribute(RECENT_KEY) !== entry.key) item.btn.setAttribute(RECENT_KEY, entry.key);
     });
   }
 
   function refreshWorkspaceLabels(api) {
-    var key = api && api.currentKey ? api.currentKey() : '';
+    if (!api) return;
+    var key = api.currentKey ? api.currentKey() : '';
     var entry = key && api.get ? api.get(key) : null;
-    if (!entry) { restoreAllNames(); return; }
-    var name = entry.name;
-    var all = api.list ? api.list() : [entry];
+    var all = api.list ? api.list() : (entry ? [entry] : []);
 
-    // Explorer 标题：改文本 + aria，同时打标记让 hasWorkspace() 仍认得它。
-    var title = document.querySelector('.explorer-viewlet .pane-header h3.title');
-    if (title) {
-      if (!title.hasAttribute(FTC_TEXT)) { remember(title); title.setAttribute(FTC_TEXT, '1'); }
-      applyName(title, name, true);
-      title.setAttribute('data-ftc-named', '1');
-      var header = title.closest('.pane-header');
-      if (header) { remember(header); applyName(header, name, false); }
+    // 没有打开工作区时也要刷新 Recent：首页 Welcome 和 File > Open Recent
+    // 都是「当前无工作区」状态下显示的，之前这里直接 return，导致书签名称不生效。
+    if (!entry) {
+      restoreNonRecentNames();
+    } else {
+      var name = entry.name;
+
+      // Explorer 标题：改文本 + aria，同时打标记让 hasWorkspace() 仍认得它。
+      var title = document.querySelector('.explorer-viewlet .pane-header h3.title');
+      if (title) {
+        if (!title.hasAttribute(FTC_TEXT)) { remember(title); title.setAttribute(FTC_TEXT, '1'); }
+        applyName(title, name, true);
+        title.setAttribute('data-ftc-named', '1');
+        var header = title.closest('.pane-header');
+        if (header) { remember(header); applyName(header, name, false); }
+      }
+      Array.prototype.forEach.call(
+        document.querySelectorAll('.explorer-viewlet .pane-header .icon[aria-label]'),
+        function (icon) { applyName(icon, name, false); });
+
+      // 搜索视图的「搜索位置」标签和菜单里的静态标题。
+      Array.prototype.forEach.call(document.querySelectorAll('.search-label, .action-label'), function (a) {
+        if (a.hasAttribute(FTC_TEXT) && a.getAttribute(RECENT_KEY)) return;
+        var mc = a.closest('.monaco-menu-container');
+        if (mc && isOpenRecentContainer(mc)) return;
+        var orig = a.getAttribute(ORIG_TEXT);
+        var text = orig === null ? (a.textContent || '').trim() : orig.trim();
+        if (text !== UNTITLED) return;
+        if (!a.hasAttribute(FTC_TEXT)) { remember(a); a.setAttribute(FTC_TEXT, '1'); }
+        applyName(a, name, true);
+      });
     }
-    Array.prototype.forEach.call(
-      document.querySelectorAll('.explorer-viewlet .pane-header .icon[aria-label]'),
-      function (icon) { applyName(icon, name, false); });
 
-    // 搜索视图的「搜索位置」标签和菜单里的静态标题。
-    Array.prototype.forEach.call(document.querySelectorAll('.search-label, .action-label'), function (a) {
-      if (a.hasAttribute(FTC_TEXT) && a.getAttribute(RECENT_KEY)) return;
-      var mc = a.closest('.monaco-menu-container');
-      if (mc && isOpenRecentContainer(mc)) return;
-      var orig = a.getAttribute(ORIG_TEXT);
-      var text = orig === null ? (a.textContent || '').trim() : orig.trim();
-      if (text !== UNTITLED) return;
-      if (!a.hasAttribute(FTC_TEXT)) { remember(a); a.setAttribute(FTC_TEXT, '1'); }
-      applyName(a, name, true);
-    });
-
+    // 这两项必须无条件执行，不能挂在 currentKey 上。
     refreshRecentMenu(api, all);
     refreshWelcomeRecent(api, all);
   }
