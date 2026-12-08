@@ -213,6 +213,35 @@ async function openFileMenu(page) {
     /rgba\(0, 0, 0, 0\)|transparent/.test(saveHover.share.bg) &&
     /^none/.test(saveHover.share.outline),
     JSON.stringify(saveHover));
+
+  // 原生项 hover 只能有一层焦点框：整行 a 上画，label/check 不能再套一层。
+  await page.locator('.action-label[aria-label="New File..."]').first().hover();
+  await page.waitForTimeout(300);
+  const borderShape = await page.evaluate(() => {
+    const label = [...document.querySelectorAll('.monaco-menu-container .action-label')]
+      .find(x => (x.textContent || '').trim() === 'New File...');
+    if (!label) return { error: 'no label' };
+    const a = label.closest('a.action-menu-item');
+    const li = label.closest('li.action-item');
+    const outline = el => {
+      if (!el) return { style: 'none', width: '0px' };
+      const cs = getComputedStyle(el);
+      return { style: cs.outlineStyle, width: cs.outlineWidth, color: cs.outlineColor };
+    };
+    return {
+      li: outline(li),
+      a: outline(a),
+      label: outline(label),
+      check: outline(a && a.querySelector('.menu-item-check'))
+    };
+  });
+  const visibleOutlines = Object.keys(borderShape).filter(k =>
+    k !== 'error' && borderShape[k] && borderShape[k].style !== 'none' &&
+    parseFloat(borderShape[k].width) > 0);
+  check('hover 原生项只有一层焦点框',
+    visibleOutlines.length === 1 && visibleOutlines[0] === 'a' &&
+    borderShape.label.style === 'none' && borderShape.check.style === 'none',
+    JSON.stringify({ visibleOutlines, borderShape }));
   await closeMenus(page);
 
   // 命名后仍能右键，且点击重命名后不残留遮挡层

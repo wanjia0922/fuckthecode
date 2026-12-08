@@ -94,14 +94,20 @@
       '}',
       // VS Code 的 Menu 用索引定位焦点，注入 li 会让原生项高亮错位。
       // 这里接管所有菜单项的视觉高亮：只认鼠标真正经过的那一项。
-      'body.ftc-menu-hover-any .monaco-menu-container li.action-item.' + HOVER_CLASS + ' > a.action-menu-item,',
+      // 焦点框只画在整行 a 上。之前把 outline 同时给了 action-label /
+      // menu-item-check，截图里就会看到「外框 + 文本框」双层线。
+      'body.ftc-menu-hover-any .monaco-menu-container li.action-item.' + HOVER_CLASS + ' > a.action-menu-item{',
+      '  background:var(--vscode-menu-selectionBackground,#094771) !important;',
+      '  color:var(--vscode-menu-selectionForeground,#ffffff) !important;',
+      '  outline:1px solid var(--vscode-menu-selectionBorder,transparent) !important;',
+      '  outline-offset:-1px !important;',
+      '}',
       'body.ftc-menu-hover-any .monaco-menu-container li.action-item.' + HOVER_CLASS + ' > a.action-menu-item .action-label,',
       'body.ftc-menu-hover-any .monaco-menu-container li.action-item.' + HOVER_CLASS + ' > a.action-menu-item .menu-item-check,',
       'body.ftc-menu-hover-any .monaco-menu-container li.action-item.' + HOVER_CLASS + ' > a.action-menu-item .submenu-indicator{',
       '  background:var(--vscode-menu-selectionBackground,#094771) !important;',
       '  color:var(--vscode-menu-selectionForeground,#ffffff) !important;',
-      '  outline:1px solid var(--vscode-menu-selectionBorder,transparent) !important;',
-      '  outline-offset:-1px !important;',
+      '  outline:none !important;',
       '}',
       '#' + 'ftc-ws-status-name{',
       '  display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;',
