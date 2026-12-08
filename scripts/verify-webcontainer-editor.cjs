@@ -92,18 +92,23 @@ async function runAndWait(page, expectText, label, viaTab) {
     const ul = el.closest('.actions-container');
     const native = [...ul.querySelectorAll('a.action-menu-item:not(.ftc-menu-item)')]
       .find(a => ((a.querySelector('.action-label') || {}).textContent || '').trim() === 'Save As...');
-    const bg = n => n ? getComputedStyle(n).backgroundColor : 'none';
+    const style = n => {
+      if (!n) return { bg: 'none', outline: 'none' };
+      const cs = getComputedStyle(n);
+      return { bg: cs.backgroundColor, outline: cs.outlineStyle };
+    };
     return {
-      nativeBg: bg(native), ownBg: bg(el.closest('a.action-menu-item')),
+      native: style(native), own: style(el.closest('a.action-menu-item')),
       focused: ul.querySelectorAll('li.action-item.focused').length,
       focusedLabels: [...ul.querySelectorAll('li.action-item.focused')]
         .map(li => ((li.querySelector('.action-label') || {}).textContent || '').trim()),
       flag: document.body.classList.contains('ftc-menu-injected-hover')
     };
   });
-  check('hover WebContainer 菜单项时只亮一个',
-    /rgba\(0, 0, 0, 0\)|transparent/.test(hover.nativeBg) &&
-    !/rgba\(0, 0, 0, 0\)|transparent/.test(hover.ownBg) &&
+  check('hover WebContainer 菜单项时只亮一个且无底色',
+    /rgba\(0, 0, 0, 0\)|transparent/.test(hover.native.bg) &&
+    /rgba\(0, 0, 0, 0\)|transparent/.test(hover.own.bg) &&
+    hover.own.outline === 'solid' && hover.native.outline === 'none' &&
     hover.focused === 1 && hover.flag, JSON.stringify(hover));
   await page.keyboard.press('Escape');
   await page.waitForTimeout(300);
