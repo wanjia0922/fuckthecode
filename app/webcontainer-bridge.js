@@ -83,7 +83,7 @@
       '  color:var(--vscode-statusBar-foreground,var(--vscode-foreground));',
       '}',
       '#' + STATUS_ID + ':hover{background:var(--vscode-statusBarItem-hoverBackground,rgba(255,255,255,.12));}',
-      '.tab-actions a.ftc-wc-tab-run{color:var(--vscode-icon-foreground,var(--vscode-foreground)) !important;',
+      '.editor-actions a.ftc-wc-tab-run{color:var(--vscode-icon-foreground,var(--vscode-foreground)) !important;',
       '  font-size:14px;line-height:1;}',
       'body.ftc-menu-injected-hover .monaco-menu-container li.action-item > a.action-menu-item:not(.ftc-menu-item),',
       'body.ftc-menu-injected-hover .monaco-menu-container li.action-item > a.action-menu-item:not(.ftc-menu-item) .action-label,',
@@ -265,14 +265,41 @@
     return li;
   }
 
-  function patchEditorTab() {
-    var tab = document.querySelector('.tabs-container .tab.active');
-    if (!tab) return;
-    var label = tab.querySelector('.label-name');
+  // 桌面 VS Code 把语言相关的运行入口放在编辑区右上角 Editor actions，
+  // 不是塞在标签页里。这里复用同一组原生 toolbar DOM，并跟随当前活动文件切换。
+  function patchEditorActions() {
+    var group = document.querySelector('.editor-group-container.active');
+    var ul = group && group.querySelector('.editor-actions ul.actions-container[aria-label="Editor actions"]');
+    var existing = document.querySelectorAll('[' + TAB_ATTR + ']');
+
+    function drop(li) {
+      if (li && li.parentNode) li.parentNode.removeChild(li);
+    }
+
+    var tab = group && group.querySelector('.tabs-container .tab.active');
+    var label = tab && tab.querySelector('.label-name');
+    var desc = tab && tab.querySelector('.label-description');
+    // Untitled 文件输入内容后，.label-name 会变成第一行代码；真正的文件名在
+    // .label-description / data-resource-name 上。别再用第一行判断语言。
     var name = label ? (label.textContent || '').trim() : '';
-    if (!/\.(js|mjs|cjs|jsx|ts|mts|cts|tsx)$/i.test(name) && !/^Untitled-\d+$/.test(name)) return;
-    var ul = tab.querySelector('.tab-actions ul.actions-container');
-    if (!ul || ul.querySelector('[' + TAB_ATTR + ']')) return;
+    var resource = tab ? (tab.getAttribute('data-resource-name') || '').trim() : '';
+    var detail = desc ? (desc.textContent || '').trim() : '';
+    var fileNames = [name, resource, detail];
+    var runnable = !!tab && fileNames.some(function (s) {
+      return /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx)$/i.test(s) || /^Untitled-\d+$/.test(s);
+    });
+
+    // 非 JS/TS 文件、没有Editor actions、或者切到别的编辑器组时，清掉旧按钮。
+    if (!runnable || !ul) {
+      Array.prototype.forEach.call(existing, function (node) { drop(node.closest('li') || node); });
+      return;
+    }
+    Array.prototype.forEach.call(existing, function (node) {
+      var li = node.closest('li') || node;
+      if (!ul.contains(li)) drop(li);
+    });
+    if (ul.querySelector('[' + TAB_ATTR + ']')) return;
+
     var li = document.createElement('li');
     li.className = 'action-item';
     li.setAttribute('role', 'presentation');
@@ -450,7 +477,7 @@
 
   function patchAll() {
     ensureStatusButton();
-    patchEditorTab();
+    patchEditorActions();
     var uls = document.querySelectorAll('.monaco-menu-container .actions-container');
     Array.prototype.forEach.call(uls, patchFileMenu);
   }

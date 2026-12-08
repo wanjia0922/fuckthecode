@@ -29,7 +29,7 @@ async function runAndWait(page, expectText, label, viaTab) {
     window.__ftcWcLastError = undefined;
   });
   if (viaTab) {
-    await page.locator('.tab.active a.ftc-wc-tab-run').first().click();
+    await page.locator('.editor-group-container.active .editor-actions a.ftc-wc-tab-run').first().click();
   } else {
     await page.evaluate(() => window.FTCWebContainer.run());
   }
@@ -117,8 +117,23 @@ async function runAndWait(page, expectText, label, viaTab) {
   await runAndWait(page, 'Hello from editor', 'JS');
 
   await newFileAndType(page, 'const n: number = 42;\nconsole.log("TS result:", n + 1);\n');
-  check('TS 编辑器标签出现运行按钮',
-    await page.locator('.tab.active a.ftc-wc-tab-run').count() === 1);
+  const runButtonPos = await page.evaluate(() => {
+    const a = document.querySelector('.editor-group-container.active .editor-actions a.ftc-wc-tab-run');
+    const inTab = !!document.querySelector('.tab.active .tab-actions a.ftc-wc-tab-run');
+    if (!a) return { inEditorActions: false, inTab, rightGap: -1 };
+    const r = a.getBoundingClientRect();
+    return {
+      inEditorActions: true,
+      inTab,
+      rightGap: Math.round(window.innerWidth - r.right),
+      x: Math.round(r.x),
+      y: Math.round(r.y)
+    };
+  });
+  check('TS 运行按钮在编辑器右侧 actions',
+    runButtonPos.inEditorActions && !runButtonPos.inTab &&
+    runButtonPos.rightGap >= 0 && runButtonPos.rightGap < 120,
+    JSON.stringify(runButtonPos));
   await runAndWait(page, 'TS result: 43', 'TS', true);
 
   check('无页面致命错误', errors.length === 0, errors.slice(0, 2).join(' | '));
