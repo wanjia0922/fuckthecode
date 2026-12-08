@@ -198,17 +198,20 @@ async function openFileMenu(page) {
     if (!ul) return { error: 'no menu' };
     const marked = [...ul.querySelectorAll('li.ftc-hover-active')]
       .map(li => ((li.querySelector('.action-label') || {}).textContent || '').trim());
-    const bg = label => {
+    const style = label => {
       const a = [...ul.querySelectorAll('a.action-menu-item')]
         .find(x => ((x.querySelector('.action-label') || {}).textContent || '').trim() === label);
-      return a ? getComputedStyle(a).backgroundColor : 'none';
+      if (!a) return { bg: 'none', outline: 'none' };
+      const cs = getComputedStyle(a);
+      return { bg: cs.backgroundColor, outline: cs.outlineStyle + ' ' + cs.outlineWidth };
     };
-    return { marked, save: bg('Save'), share: bg('Share') };
+    return { marked, save: style('Save'), share: style('Share') };
   });
   check('hover Save 只高亮 Save',
     saveHover.marked.length === 1 && saveHover.marked[0] === 'Save' &&
-    !/rgba\(0, 0, 0, 0\)|transparent/.test(saveHover.save) &&
-    /rgba\(0, 0, 0, 0\)|transparent/.test(saveHover.share),
+    !/rgba\(0, 0, 0, 0\)|transparent/.test(saveHover.save.bg) &&
+    /rgba\(0, 0, 0, 0\)|transparent/.test(saveHover.share.bg) &&
+    /^none/.test(saveHover.share.outline),
     JSON.stringify(saveHover));
   await closeMenus(page);
 
