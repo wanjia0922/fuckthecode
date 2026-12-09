@@ -1,6 +1,7 @@
 import { cpSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, rmSync } from 'node:fs';
 import { dirname, join, resolve, relative } from 'node:path';
 import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -716,7 +717,30 @@ self.addEventListener('fetch', event => {
 
 writeFileSync(join(WEB, 'sw.js'), sw, 'utf8');
 
-// 5. 统计
+// 6. Cloudflare Workers Static Assets 单文件上限 25 MiB。
+// 新版 VS Code 有两个 main bundle 略超（25.1 MiB），预压缩成 .gz 后
+// 由 Worker 按映射表拦截原路径、解压返回。浏览器 / SW 看到的响应不变。
+const ASSET_LIMIT = 25 * 1024 * 1024;
+const oversized = [];
+const ignored = [];
+for (const f of walk(WEB, WEB)) {
+  const abs = join(WEB, f);
+  let size;
+  try { size = statSync(abs).size; } catch (e) { continue; }
+  if (size <= ASSET_LIMIT) continue;
+  const gz = abs + '.gz';
+  writeFileSync(gz, gzipSync(readFileSync(abs), { level: 9 }));
+  const webPath = f.split('\\').join('/');
+  oversized.push('/' + webPath);
+  ignored.push(webPath);
+  console.log(`[build] 超限资源预压缩: ${f} (${(size / 1024 / 1024).toFixed(1)} MB -> ${(statSync(gz).size / 1024 / 1024).toFixed(1)} MB)`);
+}
+writeFileSync(join(WEB, 'oversized-assets.json'), JSON.stringify(oversized), 'utf8');
+// 原文件保留在本地 web/（本地服务 / SW 预缓存照常用），但 Wrangler 不上传，
+// 否则单文件超 25 MiB 会直接报错。Worker 从 .gz 解压返回。
+writeFileSync(join(WEB, '.assetsignore'), ignored.join('\n') + '\n', 'utf8');
+
+// 7. 统计
 const totalSize = vscodeFiles.reduce((sum, f) => {
   try { return sum + statSync(join(WEB, f)).size; } catch (e) { return sum; }
 }, 0);
