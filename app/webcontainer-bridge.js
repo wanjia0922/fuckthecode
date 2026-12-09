@@ -118,28 +118,6 @@
     var host = document.querySelector('.panel .content') || document.querySelector('.monaco-workbench') || document.body;
     host.appendChild(p);
 
-    // 复用底部面板的标签栏，和 Terminal / Output 并列，而不是浮窗。
-    var tabList = document.querySelector('.panel .composite-bar ul[aria-label="Active View Switcher"]');
-    if (tabList) {
-      var tab = document.createElement('li');
-      tab.className = 'action-item';
-      tab.setAttribute('role', 'tab');
-      tab.setAttribute('tabindex', '-1');
-      tab.setAttribute(PANEL_TAB_ATTR, '1');
-      tab.innerHTML = '<a class="action-label" aria-label="WebContainer Output">WebContainer</a>' +
-        '<div class="active-item-indicator"><div class="tab-connected-edge"></div></div>' +
-        '<span class="tab-divider"></span>';
-      tab.addEventListener('click', function (ev) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        showPanel();
-      });
-      tabList.appendChild(tab);
-      tabList.addEventListener('click', function (ev) {
-        if (!ev.target.closest('[' + PANEL_TAB_ATTR + ']')) p.classList.add('hidden');
-      }, true);
-    }
-
     p.addEventListener('click', function (e) {
       var b = e.target.closest('button[data-act]');
       if (!b) return;
@@ -152,25 +130,64 @@
     return p;
   }
 
+  // togglePanel 会重建 composite-bar，之前注入的标签会被冲掉。每次 show 时补齐。
+  function ensurePanelTab() {
+    var p = document.getElementById(PANEL_ID);
+    var tabList = document.querySelector('.panel .composite-bar ul[aria-label="Active View Switcher"]');
+    if (!p || !tabList || tabList.querySelector('[' + PANEL_TAB_ATTR + ']')) return;
+    var tab = document.createElement('li');
+    tab.className = 'action-item';
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('tabindex', '-1');
+    tab.setAttribute(PANEL_TAB_ATTR, '1');
+    tab.innerHTML = '<a class="action-label" aria-label="WebContainer Output">WebContainer</a>' +
+      '<div class="active-item-indicator"><div class="tab-connected-edge"></div></div>' +
+      '<span class="tab-divider"></span>';
+    tab.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      showPanel();
+    });
+    tabList.appendChild(tab);
+    tabList.addEventListener('click', function (ev) {
+      if (!ev.target.closest('[' + PANEL_TAB_ATTR + ']')) p.classList.add('hidden');
+    }, true);
+  }
+
+  function activatePanelTab() {
+    var tab = document.querySelector('[' + PANEL_TAB_ATTR + ']');
+    if (!tab) return;
+    Array.prototype.forEach.call(tab.parentElement.querySelectorAll('li.action-item'), function (li) {
+      li.classList.remove('checked');
+      li.setAttribute('aria-selected', 'false');
+      var a = li.querySelector('.action-label');
+      if (a) a.style.removeProperty('color');
+    });
+    tab.classList.add('checked');
+    tab.setAttribute('aria-selected', 'true');
+  }
+
   function showPanel() {
     var p = ensurePanel();
     p.classList.remove('hidden');
-    var tab = document.querySelector('[' + PANEL_TAB_ATTR + ']');
-    if (tab) {
-      Array.prototype.forEach.call(tab.parentElement.querySelectorAll('li.action-item'), function (li) {
-        li.classList.remove('checked');
-        li.setAttribute('aria-selected', 'false');
-        var a = li.querySelector('.action-label');
-        if (a) a.style.removeProperty('color');
-      });
-      tab.classList.add('checked');
-      tab.setAttribute('aria-selected', 'true');
-    }
+    ensurePanelTab();
+    activatePanelTab();
     var panel = document.querySelector('.panel');
     if (panel && panel.getBoundingClientRect().height < 60) {
-      document.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'j', code: 'KeyJ', ctrlKey: true, bubbles: true, cancelable: true
-      }));
+      // 合成 Ctrl+J 在 VS Code Web / 内嵌预览里不一定会打开 panel。
+      // 直接走 workbench 命令，面板才会真正展开；失败才退回键盘事件。
+      getCommands().then(function (commands) {
+        return commands.executeCommand('workbench.action.togglePanel');
+      }).then(function () {
+        ensurePanelTab();
+        activatePanelTab();
+      }).catch(function () {
+        document.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'j', code: 'KeyJ', ctrlKey: true, bubbles: true, cancelable: true
+        }));
+        ensurePanelTab();
+        activatePanelTab();
+      });
     }
   }
 

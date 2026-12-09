@@ -35,14 +35,18 @@ async function runAndWait(page, expectText, label, viaTab) {
   }
   await page.waitForFunction(() => window.__ftcWcLastExit !== undefined ||
     window.__ftcWcLastError !== undefined, null, { timeout: 180000 });
-  const r = await page.evaluate(() => ({
-    exit: window.__ftcWcLastExit,
-    error: window.__ftcWcLastError,
-    output: document.querySelector('#ftc-wc-panel .ftc-wc-out')?.textContent || '',
-    visible: !document.getElementById('ftc-wc-panel')?.classList.contains('hidden'),
-    inBottomPanel: !!document.querySelector('.panel .content #ftc-wc-panel'),
-    tabActive: !!document.querySelector('[data-ftc-wc-panel-tab].checked')
-  }));
+  const r = await page.evaluate(() => {
+    const panel = document.querySelector('.panel');
+    return {
+      exit: window.__ftcWcLastExit,
+      error: window.__ftcWcLastError,
+      output: document.querySelector('#ftc-wc-panel .ftc-wc-out')?.textContent || '',
+      visible: !document.getElementById('ftc-wc-panel')?.classList.contains('hidden'),
+      inBottomPanel: !!document.querySelector('.panel .content #ftc-wc-panel'),
+      panelHeight: panel ? Math.round(panel.getBoundingClientRect().height) : 0,
+      tabActive: !!document.querySelector('[data-ftc-wc-panel-tab].checked')
+    };
+  });
   check(label + '：运行成功', r.exit === 0 && !r.error,
     'exit=' + r.exit + (r.error ? ' error=' + r.error : ''));
   const norm = s => (s || '').replace(/\s+/g, ' ');
@@ -50,7 +54,7 @@ async function runAndWait(page, expectText, label, viaTab) {
   check(label + '：输出包含预期内容', okOut,
     okOut ? norm(r.output).slice(-220) : JSON.stringify(r.output.slice(-220)));
   check(label + '：底部面板 WebContainer 标签已激活',
-    r.visible && r.inBottomPanel && r.tabActive, JSON.stringify(r));
+    r.visible && r.inBottomPanel && r.tabActive && r.panelHeight > 60, JSON.stringify(r));
 }
 
 (async () => {
