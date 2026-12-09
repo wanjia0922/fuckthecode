@@ -5,6 +5,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { join, extname, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
+import { handleWcRequest, isWcPath } from '../wc-proxy.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, '..', 'web');
@@ -35,6 +36,24 @@ createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
     let path = decodeURIComponent(url.pathname);
+
+    if (isWcPath(path)) {
+      const origin = 'http://' + (req.headers.host || '127.0.0.1:' + PORT);
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = chunks.length ? Buffer.concat(chunks) : undefined;
+      const proxyReq = new Request(new URL(req.url, origin), {
+        method: req.method,
+        headers: req.headers,
+        body,
+        duplex: body ? 'half' : undefined
+      });
+      const proxied = await handleWcRequest(proxyReq, origin);
+      res.writeHead(proxied.status, Object.fromEntries(proxied.headers));
+      res.end(Buffer.from(await proxied.arrayBuffer()));
+      return;
+    }
+
     if (path === '/') path = '/index.html';
     // 防目录穿越
     const full = normalize(join(ROOT, path));

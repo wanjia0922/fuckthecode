@@ -359,7 +359,7 @@ const shellFiles = walk(WEB, WEB).filter(f => !f.startsWith('vscode/'));
 const extFiles = existsSync(join(WEB, 'extensions')) ? walk(join(WEB, 'extensions'), WEB) : [];
 const vscodeFiles = walk(VSCODE, WEB);
 // 盐值变更会强制生成新缓存版本，用于 SW 逻辑升级后让浏览器更新
-const SW_SALT = 'v31-menu-hover-one-item';
+const SW_SALT = 'v33-wc-root-assets-cached';
 // 产物清单也参与版本：VS Code 产物更新（含长文件名修复）后必须让浏览器换缓存，
 // 否则离线用户会一直用旧缓存里文件名被截断的资源。
 const version = createHash('sha256')
@@ -606,9 +606,14 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // WebContainer 运行时：staticblitz wasm/js + 由容器进程发起的 npm 请求。
+  // WebContainer 运行时：iframe / wasm / js / npm 代理全部走同源 /headless 和 /__wc/*。
+  // 旧版本还会缓存第三方直连请求，保留兼容。
   const h = url.hostname;
-  const isWcRuntime = h === 'stackblitz.com' || h === 'w-credentialless-staticblitz.com' ||
+  // 根路径运行时资源也要缓存：iframe.9d3f0376.html / fetch.worker.9d3f0376.js /
+  // full_bin_index.9d3f0376 等，白名单精确匹配，避免误伤 VS Code 自己的 hash 资源。
+  const isWcRootAsset = /^\\/(full_bin_index|bin_index|npm_index|yarn_index|iframe(-webkit)?|fetch\\.worker|\\.localservice@[^\\/]+)\\.([0-9a-f]{8})(\\.[a-z]+)?$/i.test(url.pathname);
+  const isWcRuntime = url.pathname === '/headless' || url.pathname.startsWith('/__wc/') || isWcRootAsset ||
+    h === 'stackblitz.com' || h === 'w-credentialless-staticblitz.com' ||
     h.endsWith('.staticblitz.com') || h === 'registry.npmjs.org';
   if (req.method === 'GET' && isWcRuntime) {
     event.respondWith((async () => {

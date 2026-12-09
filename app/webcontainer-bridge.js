@@ -394,7 +394,10 @@
   function boot() {
     if (wc) return Promise.resolve(wc);
     if (bootPromise) return bootPromise;
-    log('正在启动 WebContainer（首次需从 CDN 下载 Node 运行时，可能十几秒）…\n');
+    // SDK 只读取 WEBCONTAINER_API_IFRAME_URL 的 origin，所以iframe路径用站点根 /headless。
+    // Cloudflare Worker / 本地服务器会把 /headless 和 /__wc/* 反向代理并缓存。
+    globalThis.WEBCONTAINER_API_IFRAME_URL = location.origin;
+    log('正在启动 WebContainer（首次需从同源代理拉取 Node 运行时，可能十几秒）…\n');
     bootPromise = import('/vendor/webcontainer/dist/index.js')
       .then(function (m) { return m.WebContainer.boot({ coep: 'credentialless' }); })
       .then(function (instance) {

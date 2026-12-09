@@ -1,5 +1,6 @@
 {
   "name": "fuckthecode",
+  "main": "worker.js",
   "compatibility_date": "2026-12-05",
   "routes": [
     {
@@ -9,6 +10,19 @@
   ],
   "assets": {
     "directory": "./web",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/headless",
+      "/__wc/*",
+      "/full_bin_index.*",
+      "/bin_index.*",
+      "/npm_index.*",
+      "/yarn_index.*",
+      "/iframe.*",
+      "/iframe-webkit.*",
+      "/fetch.worker.*",
+      "/.localservice@*"
+    ],
     "html_handling": "none",
     "not_found_handling": "single-page-application"
   },
