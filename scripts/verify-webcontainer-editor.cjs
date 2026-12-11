@@ -37,14 +37,18 @@ async function runAndWait(page, expectText, label, viaTab) {
     window.__ftcWcLastError !== undefined, null, { timeout: 180000 });
   const r = await page.evaluate(() => {
     const panel = document.querySelector('.panel');
+    const host = document.getElementById('ftc-wc-terminal');
+    const tab = Array.prototype.find.call(
+      document.querySelectorAll('.panel .composite-bar li.action-item'),
+      li => /Terminal/i.test(li.querySelector('.action-label')?.getAttribute('aria-label') || ''));
     return {
       exit: window.__ftcWcLastExit,
       error: window.__ftcWcLastError,
-      output: document.querySelector('#ftc-wc-panel .ftc-wc-out')?.textContent || '',
-      visible: !document.getElementById('ftc-wc-panel')?.classList.contains('hidden'),
-      inBottomPanel: !!document.querySelector('.panel .content #ftc-wc-panel'),
+      output: window.__ftcWcLastOutput || '',
+      terminalMounted: !!host && !!host.querySelector('.xterm'),
+      inBottomPanel: !!document.querySelector('.panel .content #terminal'),
       panelHeight: panel ? Math.round(panel.getBoundingClientRect().height) : 0,
-      tabActive: !!document.querySelector('[data-ftc-wc-panel-tab].checked')
+      tabActive: !!tab && tab.classList.contains('checked')
     };
   });
   check(label + '：运行成功', r.exit === 0 && !r.error,
@@ -53,8 +57,8 @@ async function runAndWait(page, expectText, label, viaTab) {
   const okOut = norm(r.output).includes(norm(expectText));
   check(label + '：输出包含预期内容', okOut,
     okOut ? norm(r.output).slice(-220) : JSON.stringify(r.output.slice(-220)));
-  check(label + '：底部面板 WebContainer 标签已激活',
-    r.visible && r.inBottomPanel && r.tabActive && r.panelHeight > 60, JSON.stringify(r));
+  check(label + '：原生 Terminal 已挂载且面板展开',
+    r.terminalMounted && r.inBottomPanel && r.tabActive && r.panelHeight > 60, JSON.stringify(r));
 }
 
 (async () => {
@@ -74,7 +78,8 @@ async function runAndWait(page, expectText, label, viaTab) {
   await page.waitForTimeout(16000);
 
   check('桥接模块已加载', await page.evaluate(() => !!window.FTCWebContainer));
-  check('状态栏出现 Run TS/JS', await page.locator('#ftc-wc-run').count() === 1);
+  check('终端模块已加载', await page.evaluate(() => !!window.FTCTerminal));
+  check('状态栏 Run TS/JS 按钮已移除', await page.locator('#ftc-wc-run').count() === 0);
   await page.locator('[aria-label="Application Menu"]').click();
   await page.waitForTimeout(500);
   await page.locator('.monaco-menu-container .action-label[aria-label="File"]').first().hover();

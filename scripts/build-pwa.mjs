@@ -270,6 +270,7 @@ const bridgeTags = `<!-- FTC_GALLERY_BRIDGE_BEGIN -->
 <script src="/gallery-bridge.js"></script>
 <script src="/workspace-bookmarks.js"></script>
 <script src="/workspace-save.js"></script>
+<script src="/webcontainer-terminal.js"></script>
 <script src="/webcontainer-bridge.js"></script>
 <script>
 if ('serviceWorker' in navigator) {
@@ -360,7 +361,7 @@ const shellFiles = walk(WEB, WEB).filter(f => !f.startsWith('vscode/'));
 const extFiles = existsSync(join(WEB, 'extensions')) ? walk(join(WEB, 'extensions'), WEB) : [];
 const vscodeFiles = walk(VSCODE, WEB);
 // 盐值变更会强制生成新缓存版本，用于 SW 逻辑升级后让浏览器更新
-const SW_SALT = 'v33-wc-root-assets-cached';
+const SW_SALT = 'v34-terminal-and-turbo-proxy';
 // 产物清单也参与版本：VS Code 产物更新（含长文件名修复）后必须让浏览器换缓存，
 // 否则离线用户会一直用旧缓存里文件名被截断的资源。
 const version = createHash('sha256')
@@ -455,6 +456,9 @@ const PRECACHE = [
   './workspace-save.js',
   './workspace-bookmarks.js',
   './webcontainer-bridge.js',
+  './webcontainer-terminal.js',
+  './vscode/node_modules/@xterm/xterm/lib/xterm.mjs',
+  './vscode/node_modules/@xterm/xterm/css/xterm.css',
   ...walk(join(WEB, 'vendor', 'webcontainer'), WEB).map(f => './' + f),
   './icons/vscode.svg',
   './icons/icon-192.png',
@@ -613,7 +617,8 @@ self.addEventListener('fetch', event => {
   // 根路径运行时资源也要缓存：iframe.9d3f0376.html / fetch.worker.9d3f0376.js /
   // full_bin_index.9d3f0376 等，白名单精确匹配，避免误伤 VS Code 自己的 hash 资源。
   const isWcRootAsset = /^\\/(full_bin_index|bin_index|npm_index|yarn_index|iframe(-webkit)?|fetch\\.worker|\\.localservice@[^\\/]+)\\.([0-9a-f]{8})(\\.[a-z]+)?$/i.test(url.pathname);
-  const isWcRuntime = url.pathname === '/headless' || url.pathname.startsWith('/__wc/') || isWcRootAsset ||
+  // /headless 不缓存：它是运行时配置入口，代理改写（turboBaseUrl 等）必须实时生效。
+  const isWcRuntime = url.pathname.startsWith('/__wc/') || isWcRootAsset ||
     h === 'stackblitz.com' || h === 'w-credentialless-staticblitz.com' ||
     h.endsWith('.staticblitz.com') || h === 'registry.npmjs.org';
   if (req.method === 'GET' && isWcRuntime) {

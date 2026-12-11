@@ -1,8 +1,9 @@
 /* 把 WebContainer 的 Node.js 运行时接进当前 VS Code Web 编辑器。
  *
  * 形态：
- *  - 状态栏「Run TS/JS」按钮 / File 菜单项 / Ctrl+Alt+R / 命令 ftc.runInWebContainer
- *  - 当前编辑器内容 → 临时 VFS → node 执行 → 面板输出
+ *  - File 菜单项 / 编辑器右侧运行按钮 / Ctrl+Alt+R
+ *  - 当前编辑器内容 → 临时 VFS → node 执行 → VS Code 原生 Terminal 输出
+ *  - 终端由 webcontainer-terminal.js 提供（xterm + WebContainer 进程）
  *  - TS 优先用 Node 24 自带类型擦除，失败再回退到 npm + tsx
  *
  * 边界（当前分支是实验原型）：
@@ -14,7 +15,6 @@
   'use strict';
 
   var STYLE_ID = 'ftc-wc-style';
-  var PANEL_ID = 'ftc-wc-panel';
   var STATUS_ID = 'ftc-wc-run';
   var ITEM_ATTR = 'data-ftc-wc-run';
   var TAB_ATTR = 'data-ftc-wc-tab-run';
@@ -46,43 +46,6 @@
     var s = document.createElement('style');
     s.id = STYLE_ID;
     s.textContent = [
-      '.panel .content #' + PANEL_ID + '{',
-      '  position:absolute;inset:0;display:flex;flex-direction:column;z-index:30;',
-      '  background:var(--vscode-panel-background,var(--vscode-editor-background,#1e1e1e));',
-      '  color:var(--vscode-foreground,#cccccc);',
-      '  border-top:1px solid var(--vscode-panel-border,var(--vscode-editorWidget-border,#454545));',
-      '  font:12px var(--vscode-font-family,inherit);overflow:hidden;',
-      '}',
-      '.panel .content #' + PANEL_ID + '.hidden{display:none;}',
-      '.panel .composite-bar li[' + PANEL_TAB_ATTR + '] .action-label{',
-      '  color:var(--vscode-panelTitle-activeForeground,var(--vscode-foreground)) !important;',
-      '}',
-      '#' + PANEL_ID + ' .ftc-wc-head{',
-      '  display:flex;align-items:center;gap:6px;padding:6px 10px;',
-      '  background:var(--vscode-editorGroupHeader-tabsBackground,var(--vscode-titleBar-activeBackground,#252526));',
-      '  border-bottom:1px solid var(--vscode-panel-border,var(--vscode-editorWidget-border,#454545));',
-      '}',
-      '#' + PANEL_ID + ' .ftc-wc-title{flex:1;font-weight:600;letter-spacing:.3px;}',
-      '#' + PANEL_ID + ' button{',
-      '  border:0;border-radius:2px;padding:3px 9px;cursor:pointer;font:inherit;',
-      '  color:var(--vscode-button-foreground,#fff);',
-      '  background:var(--vscode-button-background,#0e639c);',
-      '}',
-      '#' + PANEL_ID + ' button.secondary{',
-      '  color:var(--vscode-button-secondaryForeground,#ccc);',
-      '  background:var(--vscode-button-secondaryBackground,#3a3d41);',
-      '}',
-      '#' + PANEL_ID + ' button:disabled{opacity:.45;cursor:default;}',
-      '#' + PANEL_ID + ' .ftc-wc-out{flex:1;margin:0;padding:10px 12px;overflow:auto;',
-      '  white-space:pre-wrap;word-break:break-word;',
-      '  font:12px/1.5 var(--vscode-editor-font-family,Consolas,monospace);}',
-      '#' + PANEL_ID + ' .ftc-wc-out a{color:var(--vscode-textLink-foreground,#4fc1ff);}',
-      '#' + STATUS_ID + '{',
-      '  display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border:0;',
-      '  background:transparent;cursor:pointer;font:inherit;font-size:12px;',
-      '  color:var(--vscode-statusBar-foreground,var(--vscode-foreground));',
-      '}',
-      '#' + STATUS_ID + ':hover{background:var(--vscode-statusBarItem-hoverBackground,rgba(255,255,255,.12));}',
       '.editor-actions a.ftc-wc-tab-run{color:var(--vscode-icon-foreground,var(--vscode-foreground)) !important;',
       '  font-size:14px;line-height:1;}',
       'body.ftc-menu-injected-hover .monaco-menu-container li.action-item > a.action-menu-item:not(.ftc-menu-item),',
@@ -98,130 +61,24 @@
     document.head.appendChild(s);
   }
 
-  function ensurePanel() {
-    ensureStyle();
-    var p = document.getElementById(PANEL_ID);
-    if (p) return p;
-    p = document.createElement('div');
-    p.id = PANEL_ID;
-    p.className = 'hidden';
-    p.innerHTML = [
-      '<div class="ftc-wc-head">',
-      '  <span class="ftc-wc-title">WebContainer 输出</span>',
-      '  <button type="button" data-act="run">运行</button>',
-      '  <button type="button" data-act="stop" class="secondary" disabled>停止</button>',
-      '  <button type="button" data-act="clear" class="secondary">清空</button>',
-      '  <button type="button" data-act="close" class="secondary">×</button>',
-      '</div>',
-      '<pre class="ftc-wc-out">WebContainer 尚未启动。点「运行」开始。</pre>'
-    ].join('');
-    var host = document.querySelector('.panel .content') || document.querySelector('.monaco-workbench') || document.body;
-    host.appendChild(p);
-
-    p.addEventListener('click', function (e) {
-      var b = e.target.closest('button[data-act]');
-      if (!b) return;
-      var act = b.getAttribute('data-act');
-      if (act === 'run') run();
-      else if (act === 'stop') stop();
-      else if (act === 'clear') out('');
-      else if (act === 'close') p.classList.add('hidden');
-    });
-    return p;
+  // 输出统一走 VS Code 原生 Terminal 视图里的 WebContainer 终端。
+  // 测试脚本仍读 __ftcWcLastOutput，保持兼容。
+  var lastOutput = '';
+  function termApi() { return window.FTCTerminal; }
+  function out(text) {
+    lastOutput += String(text);
+    if (termApi()) termApi().write(text);
   }
-
-  // togglePanel 会重建 composite-bar，之前注入的标签会被冲掉。每次 show 时补齐。
-  function ensurePanelTab() {
-    var p = document.getElementById(PANEL_ID);
-    var tabList = document.querySelector('.panel .composite-bar ul[aria-label="Active View Switcher"]');
-    if (!p || !tabList || tabList.querySelector('[' + PANEL_TAB_ATTR + ']')) return;
-    var tab = document.createElement('li');
-    tab.className = 'action-item';
-    tab.setAttribute('role', 'tab');
-    tab.setAttribute('tabindex', '-1');
-    tab.setAttribute(PANEL_TAB_ATTR, '1');
-    tab.innerHTML = '<a class="action-label" aria-label="WebContainer Output">WebContainer</a>' +
-      '<div class="active-item-indicator"><div class="tab-connected-edge"></div></div>' +
-      '<span class="tab-divider"></span>';
-    tab.addEventListener('click', function (ev) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      showPanel();
-    });
-    tabList.appendChild(tab);
-    tabList.addEventListener('click', function (ev) {
-      if (!ev.target.closest('[' + PANEL_TAB_ATTR + ']')) p.classList.add('hidden');
-    }, true);
-  }
-
-  function activatePanelTab() {
-    var tab = document.querySelector('[' + PANEL_TAB_ATTR + ']');
-    if (!tab) return;
-    Array.prototype.forEach.call(tab.parentElement.querySelectorAll('li.action-item'), function (li) {
-      li.classList.remove('checked');
-      li.setAttribute('aria-selected', 'false');
-      var a = li.querySelector('.action-label');
-      if (a) a.style.removeProperty('color');
-    });
-    tab.classList.add('checked');
-    tab.setAttribute('aria-selected', 'true');
-  }
-
-  function showPanel() {
-    var p = ensurePanel();
-    p.classList.remove('hidden');
-    ensurePanelTab();
-    activatePanelTab();
-    var panel = document.querySelector('.panel');
-    if (panel && panel.getBoundingClientRect().height < 60) {
-      // 合成 Ctrl+J 在 VS Code Web / 内嵌预览里不一定会打开 panel。
-      // 直接走 workbench 命令，面板才会真正展开；失败才退回键盘事件。
-      getCommands().then(function (commands) {
-        return commands.executeCommand('workbench.action.togglePanel');
-      }).then(function () {
-        ensurePanelTab();
-        activatePanelTab();
-      }).catch(function () {
-        document.dispatchEvent(new KeyboardEvent('keydown', {
-          key: 'j', code: 'KeyJ', ctrlKey: true, bubbles: true, cancelable: true
-        }));
-        ensurePanelTab();
-        activatePanelTab();
-      });
-    }
-  }
-
-  function outEl() {
-    var p = ensurePanel();
-    return p.querySelector('.ftc-wc-out');
-  }
-
   function log(text, replace) {
-    var el = outEl();
-    // Node 给数字/类型上色时会写 ANSI 码，<pre> 里是垃圾字符，统一剥掉。
-    var clean = String(text).replace(/\u001b\[[0-9;]*m/g, '');
-    if (replace) el.textContent = clean;
-    else el.textContent += clean;
-    el.scrollTop = el.scrollHeight;
+    // Node 24 给数字上色会写 ANSI 码；终端里保留颜色，但测试输出串里剥掉。
+    var raw = String(text);
+    var clean = raw.replace(/\u001b\[[0-9;]*m/g, '');
+    if (replace) lastOutput = clean;
+    else lastOutput += clean;
+    if (termApi()) termApi().write(raw);
   }
-
-  function setStopEnabled(on) {
-    var p = ensurePanel();
-    var b = p.querySelector('button[data-act="stop"]');
-    if (b) b.disabled = !on;
-  }
-
-  function ensureStatusButton() {
-    ensureStyle();
-    var bar = document.querySelector('.statusbar .left-items') || document.querySelector('.statusbar');
-    if (!bar || document.getElementById(STATUS_ID)) return;
-    var btn = document.createElement('button');
-    btn.id = STATUS_ID;
-    btn.type = 'button';
-    btn.title = '用 WebContainer 运行当前编辑器的 JS / TS（Ctrl+Alt+R）';
-    btn.innerHTML = '<span class="codicon codicon-play"></span><span>Run TS/JS</span>';
-    btn.addEventListener('click', function () { run(); });
-    bar.appendChild(btn);
+  function showTerminal() {
+    if (termApi()) termApi().open();
   }
 
   function labelsOf(ul) {
@@ -405,14 +262,7 @@
         if (!serverHook) {
           serverHook = true;
           wc.on('server-ready', function (port, url) {
-            log('\n✓ HTTP 服务就绪（端口 ' + port + '）：');
-            var a = document.createElement('a');
-            a.href = url;
-            a.target = '_blank';
-            a.rel = 'noopener';
-            a.textContent = url + ' ↗';
-            outEl().appendChild(a);
-            log('\n');
+            log('\n✓ HTTP 服务就绪（端口 ' + port + '）：' + url + '\n');
           });
         }
         log('✓ 运行时就绪：' + (wc.workdir || '/') + '\n');
@@ -428,19 +278,16 @@
   function spawnAndWait(cmd, args) {
     return wc.spawn(cmd, args).then(function (proc) {
       currentProcess = proc;
-      setStopEnabled(true);
       proc.output.pipeTo(new WritableStream({ write: function (chunk) { log(chunk); } }));
       return proc.exit.then(function (code) {
-        if (currentProcess === proc) { currentProcess = null; setStopEnabled(false); }
+        if (currentProcess === proc) { currentProcess = null; }
         return code;
       });
     });
   }
 
   async function run() {
-    var panel = ensurePanel();
-    showPanel();
-    setStopEnabled(false);
+    showTerminal();
     try {
       var code = await readActiveCode();
       if (!code || !code.trim()) { log('当前编辑器没有代码。\n', true); return; }
@@ -475,7 +322,7 @@
       }
       log('\n[进程退出码: ' + exit + ']\n');
       window.__ftcWcLastExit = exit;
-      window.__ftcWcLastOutput = outEl().textContent;
+      window.__ftcWcLastOutput = lastOutput;
     } catch (e) {
       log('\n✗ 运行失败：' + (e && e.message || e) + '\n');
       window.__ftcWcLastError = String(e && e.message || e);
@@ -485,7 +332,6 @@
   function stop() {
     try { if (currentProcess) currentProcess.kill(); } catch (e) { /* 已退出 */ }
     currentProcess = null;
-    setStopEnabled(false);
     if (wc) {
       try { wc.teardown(); } catch (e) { /* 已卸载 */ }
       wc = null;
@@ -496,7 +342,6 @@
   }
 
   function patchAll() {
-    ensureStatusButton();
     patchEditorActions();
     var uls = document.querySelectorAll('.monaco-menu-container .actions-container');
     Array.prototype.forEach.call(uls, patchFileMenu);

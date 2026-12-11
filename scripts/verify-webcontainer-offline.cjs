@@ -40,7 +40,7 @@ async function enterAndRun(ctx, label) {
   const r = await page.evaluate(() => ({
     exit: window.__ftcWcLastExit,
     err: window.__ftcWcLastError,
-    out: document.querySelector('#ftc-wc-panel .ftc-wc-out')?.textContent || ''
+    out: window.__ftcWcLastOutput || ''
   }));
   check(label + '：WebContainer 运行成功', r.exit === 0 && !r.err,
     'exit=' + r.exit + (r.err ? ' error=' + r.err : ''));
@@ -73,8 +73,9 @@ async function enterAndRun(ctx, label) {
       return out;
     });
     await cached.close();
+    // /headless 是动态配置入口，故意不缓存（turboBaseUrl 改写需实时生效）。
     check('运行时已写入 Cache Storage',
-      ['/headless', '/__wc/w/webcontainer.9d3f0376.js', '/__wc/w/fetch.worker.9d3f0376.js',
+      ['/__wc/w/webcontainer.9d3f0376.js', '/__wc/w/fetch.worker.9d3f0376.js',
         '/iframe.9d3f0376.html', '/full_bin_index.9d3f0376']
         .every(p => paths.some(x => x === p || x.startsWith(p.replace(/\.\d+\.js$/, '.')))),
       JSON.stringify(paths));

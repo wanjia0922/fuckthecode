@@ -20,12 +20,15 @@ const ROOT_ASSET = /^\/[A-Za-z0-9_.@-]+\.[0-9a-f]{8}(\.[a-z]+)?$/i;
 
 export function isWcPath(pathname) {
   return pathname === '/headless' || pathname.startsWith(PREFIX) ||
-    ROOT_ASSET.test(pathname);
+    ROOT_ASSET.test(pathname) || pathname.startsWith('/w/v19/');
 }
 
 function upstreamFor(url) {
   if (url.pathname === '/headless') {
     return 'https://stackblitz.com/headless' + url.search;
+  }
+  if (url.pathname.startsWith('/w/v19/')) {
+    return 'https://t.staticblitz.com' + url.pathname + url.search;
   }
   // headless 脚本会用相对根路径拉 full_bin_index.<version> 等运行时大文件。
   // 原 iframe 在 stackblitz.com 下这些请求落在 w-credentialless-staticblitz.com。
@@ -55,6 +58,11 @@ function rewriteText(text, origin) {
   ];
   let out = text;
   mapped.forEach(pair => { out = out.split(pair[0]).join(pair[1]); });
+  // t.staticblitz.com lacks CORS headers and dies in the COEP-isolated page.
+  // Route turbo through our origin instead. turboBaseUrl must stay a bare
+  // origin, so /w/v19/* is proxied to t.staticblitz.com below.
+  out = out.split('"turboBaseUrl":"https://t.staticblitz.com"')
+    .join('"turboBaseUrl":"' + origin + '"');
   // Runtime creates an inner iframe on an appId subdomain of baseUrl. Our proxy
   // has no wildcard subdomains, so flatten it to the proxy origin.
   const innerOriginFn = "function _0x27409c(_0x219f89,_0x14bc24,_0x297b6e){let _0x197a77=new URL(_0x219f89);return _0x297b6e?_0x197a77['protocol']+'//'+_0x14bc24+'--'+_0x197a77['host']:_0x197a77['protocol']+'//'+_0x14bc24+'.'+_0x197a77['host'];}";
