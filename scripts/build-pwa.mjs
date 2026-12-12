@@ -270,6 +270,7 @@ const bridgeTags = `<!-- FTC_GALLERY_BRIDGE_BEGIN -->
 <script src="/gallery-bridge.js"></script>
 <script src="/workspace-bookmarks.js"></script>
 <script src="/workspace-save.js"></script>
+<script src="/open-folder-fix.js"></script>
 <script src="/webcontainer-terminal.js"></script>
 <script src="/webcontainer-bridge.js"></script>
 <script>
@@ -455,6 +456,7 @@ const PRECACHE = [
   './gallery-bridge.js',
   './workspace-save.js',
   './workspace-bookmarks.js',
+  './open-folder-fix.js',
   './webcontainer-bridge.js',
   './webcontainer-terminal.js',
   './vscode/node_modules/@xterm/xterm/lib/xterm.mjs',
