@@ -66,6 +66,11 @@ async function makeProject(page, name, indexSource) {
     check('工作区文件树已扫描', !!scan && scan.files === 4,
       JSON.stringify(scan && { roots: scan.roots, files: scan.files, keys: scan.keys }));
     check('入口正确识别', !!scan && scan.entry === 'index.js', String(scan && scan.entry));
+    const runPlan = await page.evaluate(() =>
+      window.FTCWorkspaceSync.detectRun(window.FTCWorkspaceSync.tree.tree));
+    check('运行方式识别为 node 入口',
+      !!runPlan && runPlan.kind === 'node' && runPlan.entry === 'index.js',
+      JSON.stringify(runPlan));
 
     await page.evaluate(() => window.FTCWebContainer.run());
     await page.waitForFunction(() => window.__ftcWcLastExit !== undefined ||

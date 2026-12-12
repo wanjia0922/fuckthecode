@@ -179,12 +179,8 @@
     if (startCmd && serverRe.test(startCmd)) {
       return { kind: 'server', command: 'npm', args: ['run', 'start'], label: 'npm start' };
     }
-    if (devCmd && runnerRe.test(devCmd)) {
-      return { kind: 'server', command: 'npm', args: ['run', 'dev'], label: 'npm run dev' };
-    }
-    if (startCmd && runnerRe.test(startCmd)) {
-      return { kind: 'server', command: 'npm', args: ['run', 'start'], label: 'npm start' };
-    }
+    // dev/start 里只有 node/tsx 且指向脚本 → 一次性程序，用 node 入口跑，
+    // 不要走 npm run（多一层 npm 反而可能在没装依赖时失败）。
     var entry = detectEntry(tree);
     return entry ? { kind: 'node', command: 'node', args: [entry], label: 'node ' + entry, entry: entry } : null;
   }
