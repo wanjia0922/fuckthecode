@@ -71,20 +71,32 @@
         'background:rgba(0,0,0,.78);color:#dcdcaa;pointer-events:none;opacity:.85;';
       (document.body || document.documentElement).appendChild(badgeEl);
     }
-    badgeEl.textContent = 'FTC OpenFolder: ' + msg;
+    var recent = window.__ftcOpenFolderLog.slice(-3);
+    badgeEl.textContent = 'FTC OF: ' + recent.join(' | ');
   }
 
   function isOpenFolderAction(el) {
     if (!el || !el.closest) return false;
     var label = (el.getAttribute('aria-label') || '') + ' ' + (el.textContent || '');
-    return /open folder/i.test(label);
+    // 覆盖 Open Folder / Open a folder（Welcome Recent 里的措辞）/ Open Folder...
+    return /open\s+(a\s+)?folder/i.test(label);
   }
 
   function onCaptureClick(ev) {
     var t = ev.target;
-    if (!t || !t.closest) return;
-    var action = t.closest('a.watermark-entry, a.action-label, .action-menu-item, .monaco-list-row, button');
-    if (!action || !isOpenFolderAction(action)) return;
+    if (!t) return;
+    // 记录每个点到的元素，便于定位为什么没命中（用户环境诊断）。
+    var rawText = (t.textContent || '').trim().slice(0, 40);
+    var rawAria = t.getAttribute && (t.getAttribute('aria-label') || '');
+    if (/folder/i.test(rawText + ' ' + rawAria)) badge('hit:' + t.tagName + ':' + (rawAria || rawText));
+    // 不限制标签类型：Welcome 的 open a folder 可能是 <a>/<button>/<span>。
+    // 从点击目标往上找最近一个命中关键词的可点击祖先。
+    var action = null;
+    var node = t;
+    for (var i = 0; node && i < 5; i++, node = node.parentElement) {
+      if (node.nodeType === 1 && isOpenFolderAction(node)) { action = node; break; }
+    }
+    if (!action) return;
     var label = (action.getAttribute('aria-label') || '') + ' ' + (action.textContent || '');
     if (/open folder settings/i.test(label) || /add folder to workspace/i.test(label)) return;
     ev.preventDefault();
@@ -95,6 +107,13 @@
   }
 
   function start() {
+    // hook console.error：VS Code 原生抛错时把信号写进角标，用户点一次就能看清链路。
+    var origError = console.error;
+    console.error = function () {
+      var msg = Array.prototype.map.call(arguments, function (a) { return String(a); }).join(' ');
+      if (/can't open folders/i.test(msg)) badge('NATIVE-ERR');
+      return origError.apply(console, arguments);
+    };
     document.addEventListener('click', onCaptureClick, true);
     badge('loaded');
     prefetch();
