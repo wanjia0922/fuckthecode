@@ -61,10 +61,11 @@
     // 自身 aria-label 以 Open Folder / Open a folder 开头即可（允许快捷键后缀等）。
     // 已排除 Settings / Add Folder to Workspace，不会误伤设置类入口。
     if (/^open\s+(a\s+)?folder\b/i.test(aria.trim())) return true;
-    // 无 aria-label 时，用元素自身直接的短文本（排除含子控件的容器）。
-    if (!aria && !el.children.length) {
+    // 无 aria-label 时看元素自身可见文本。允许按钮内含 span（VS Code 常这样渲染），
+    // 但文本必须短且整体就是 Open Folder —— 避免匹配到包着多个控件的容器。
+    if (!aria) {
       var text = (el.textContent || '').trim();
-      if (/^open\s+(a\s+)?folder(\s*\.\.\.)?$/i.test(text)) return true;
+      if (text.length <= 60 && /^open\s+(a\s+)?folder(\s*\.\.\.)?$/i.test(text)) return true;
     }
     return false;
   }
@@ -76,15 +77,23 @@
     // 且必须自身动作标签命中。找到普通容器就停，不继续往上层爬。
     var action = null;
     var node = t;
-    for (var i = 0; node && node.nodeType === 1 && i < 5; i++, node = node.parentElement) {
-      var isAction = /^(A|BUTTON)$/.test(node.tagName) ||
+    for (var i = 0; node && node.nodeType === 1 && i < 8; i++, node = node.parentElement) {
+      var aria = node.getAttribute('aria-label') || '';
+      // 先做宽匹配：元素自身 aria-label 命中即可，不限制标签类型。
+      // 这样侧边栏 <button>、Welcome <a>、菜单 <li> 都能覆盖。
+      if (aria && /^open\s+(a\s+)?folder\b/i.test(aria) &&
+          !/open folder settings/i.test(aria) && !/add folder to workspace/i.test(aria)) {
+        action = node; break;
+      }
+      // 再按按钮级元素 + 自身短文本匹配（无 aria-label 的 monaco-button）。
+      var isAction = /^(A|BUTTON|LI)$/.test(node.tagName) ||
         node.getAttribute('role') === 'button' ||
         node.classList.contains('action-label') ||
-        node.classList.contains('monaco-list-row');
-      if (!isAction) continue;
-      if (isOpenFolderAction(node)) { action = node; break; }
-      // 命中了按钮但不是 Open Folder → 明确放弃，别再往上层容器找。
-      if (node.getAttribute('aria-label') || node.children.length) break;
+        node.classList.contains('monaco-list-row') ||
+        node.classList.contains('monaco-button');
+      if (isAction && isOpenFolderAction(node)) { action = node; break; }
+      // 遇到带 aria-label 的其它动作按钮就停，避免误伤设置等入口。
+      if (aria && /^(A|BUTTON)$/.test(node.tagName)) break;
     }
     if (!action) return;
     ev.preventDefault();
