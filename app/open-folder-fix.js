@@ -58,8 +58,9 @@
     if (!el || el.nodeType !== 1) return false;
     var aria = el.getAttribute('aria-label') || '';
     if (/open folder settings/i.test(aria) || /add folder to workspace/i.test(aria)) return false;
-    // aria-label 精确命中：Open Folder / Open Folder... / Open a folder
-    if (/^open\s+(a\s+)?folder(\s*\.\.\.)?(\s*\(.*\))?$/i.test(aria.trim())) return true;
+    // 自身 aria-label 以 Open Folder / Open a folder 开头即可（允许快捷键后缀等）。
+    // 已排除 Settings / Add Folder to Workspace，不会误伤设置类入口。
+    if (/^open\s+(a\s+)?folder\b/i.test(aria.trim())) return true;
     // 无 aria-label 时，用元素自身直接的短文本（排除含子控件的容器）。
     if (!aria && !el.children.length) {
       var text = (el.textContent || '').trim();
