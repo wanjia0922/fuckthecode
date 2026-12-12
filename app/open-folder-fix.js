@@ -52,25 +52,40 @@
     }).catch(function () {});
   }
 
+  // 只认元素"自身"的动作标签，绝不读容器 textContent —— 否则任何嵌在
+  // "No Folder Opened / Open Folder" 说明面板里的控件都会被误伤（设置按钮等）。
   function isOpenFolderAction(el) {
-    var label = (el.getAttribute('aria-label') || '') + ' ' + (el.textContent || '');
-    // 覆盖 Open Folder / Open a folder（Welcome Recent 措辞）/ Open Folder...
-    return /open\s+(a\s+)?folder/i.test(label);
+    if (!el || el.nodeType !== 1) return false;
+    var aria = el.getAttribute('aria-label') || '';
+    if (/open folder settings/i.test(aria) || /add folder to workspace/i.test(aria)) return false;
+    // aria-label 精确命中：Open Folder / Open Folder... / Open a folder
+    if (/^open\s+(a\s+)?folder(\s*\.\.\.)?(\s*\(.*\))?$/i.test(aria.trim())) return true;
+    // 无 aria-label 时，用元素自身直接的短文本（排除含子控件的容器）。
+    if (!aria && !el.children.length) {
+      var text = (el.textContent || '').trim();
+      if (/^open\s+(a\s+)?folder(\s*\.\.\.)?$/i.test(text)) return true;
+    }
+    return false;
   }
 
   function onCaptureClick(ev) {
     var t = ev.target;
     if (!t || !t.closest) return;
-    // 从点击目标往上找最近一个命中关键词的祖先，不依赖具体标签或 class。
+    // 从点击目标往上找最近的"按钮级"元素：只看 a/button/[role=button]/菜单项，
+    // 且必须自身动作标签命中。找到普通容器就停，不继续往上层爬。
     var action = null;
     var node = t;
-    for (var i = 0; node && i < 5; i++, node = node.parentElement) {
-      if (node.nodeType === 1 && isOpenFolderAction(node)) { action = node; break; }
+    for (var i = 0; node && node.nodeType === 1 && i < 5; i++, node = node.parentElement) {
+      var isAction = /^(A|BUTTON)$/.test(node.tagName) ||
+        node.getAttribute('role') === 'button' ||
+        node.classList.contains('action-label') ||
+        node.classList.contains('monaco-list-row');
+      if (!isAction) continue;
+      if (isOpenFolderAction(node)) { action = node; break; }
+      // 命中了按钮但不是 Open Folder → 明确放弃，别再往上层容器找。
+      if (node.getAttribute('aria-label') || node.children.length) break;
     }
     if (!action) return;
-    var label = (action.getAttribute('aria-label') || '') + ' ' + (action.textContent || '');
-    // 别误伤 Open Folder Settings / Add Folder to Workspace 这类同名前缀项。
-    if (/open folder settings/i.test(label) || /add folder to workspace/i.test(label)) return;
     ev.preventDefault();
     ev.stopImmediatePropagation();
     window.__ftcOpenFolderFixed = (window.__ftcOpenFolderFixed || 0) + 1;
