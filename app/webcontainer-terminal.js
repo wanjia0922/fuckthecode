@@ -22,6 +22,7 @@
   var historyIdx = 0;
   var busy = false;
   var disposed = false;
+  var runningProcesses = []; // 长驻服务进程（npm run dev 等），供 Ctrl+C 终止
 
   var PROJECT = {
     name: 'workspace',
@@ -289,12 +290,61 @@
     followLatest();
   }
 
+  // 复制/粘贴：xterm 的选区独立于 DOM，需手动读写剪贴板。
+  function copySelection() {
+    if (!term || !term.getSelection) return false;
+    var sel = term.getSelection();
+    if (!sel) return false;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(sel).catch(function () {});
+    }
+    return true;
+  }
+
+  function pasteFromClipboard() {
+    if (!navigator.clipboard || !navigator.clipboard.readText) {
+      writeln('\x1b[33m剪贴板不可用，请用右键粘贴\x1b[0m');
+      return;
+    }
+    navigator.clipboard.readText().then(function (text) {
+      if (!text) return;
+      // 多行粘贴：逐行当命令执行，避免一次性塞进 inputLine 破坏行编辑。
+      var lines = String(text).split(/\r?\n/);
+      if (lines.length === 1) {
+        inputLine = inputLine.slice(0, cursorPos) + text + inputLine.slice(cursorPos);
+        cursorPos += text.length;
+        redrawLine();
+        return;
+      }
+      for (var i = 0; i < lines.length; i++) {
+        if (!lines[i].trim()) continue;
+        write(lines[i] + '\r\n');
+        busy = true;
+        (function (cmd) {
+          setTimeout(function () {
+            run(cmd, true).catch(function (e) { writeln('\x1b[31m' + (e && e.message || e) + '\x1b[0m'); })
+              .finally(function () { busy = false; });
+          }, i * 30);
+        })(lines[i]);
+      }
+    }).catch(function () {
+      writeln('\x1b[33m读取剪贴板被拒绝，请检查站点权限\x1b[0m');
+    });
+  }
+
   function handleData(data) {
     if (!term) return;
     var s = String(data);
     // 命令执行中：只响应 Ctrl+C，其余丢弃（原生 shell 也是排队/忽略）。
     if (busy) {
-      if (s === '\u0003') { try { term.write('^C\r\n'); } catch (e) {} }
+      if (s === '\u0003') {
+        if (copySelection()) return;
+        if (runningProcesses.length) {
+          runningProcesses.forEach(function (p) { try { p.kill(); } catch (e) {} });
+          runningProcesses = [];
+        }
+        try { term.write('^C\r\n'); } catch (e) {}
+      }
       return;
     }
     // Enter：执行当前行
@@ -318,8 +368,20 @@
       } else prompt();
       return;
     }
-    // Ctrl+C：放弃当前行
-    if (s === '\u0003') { write('^C\r\n'); inputLine = ''; cursorPos = 0; prompt(); return; }
+    // Ctrl+C：有选区就复制（不打断命令行）；没选区才放弃当前行。
+    if (s === '\u0003') {
+      if (copySelection()) return;
+      if (runningProcesses.length) {
+        runningProcesses.forEach(function (p) { try { p.kill(); } catch (e) {} });
+        runningProcesses = [];
+        write('^C\r\n');
+        prompt();
+        return;
+      }
+      write('^C\r\n'); inputLine = ''; cursorPos = 0; prompt(); return;
+    }
+    // Ctrl+V：粘贴剪贴板内容到当前行
+    if (s === '\u0016') { pasteFromClipboard(); return; }
     // Ctrl+L：清屏但保留当前行
     if (s === '\u000c') { term.clear(); redrawLine(); return; }
     // Ctrl+A / Ctrl+E：行首 / 行尾
@@ -436,6 +498,22 @@
     redrawLine();
   }
 
+  // 长驻服务（vite dev server 等）：启动进程、接好输出流就返回，
+  // 不 await exit（否则命令行永久卡住、超时还会把 server 杀掉）。
+  async function runProcessDetached(cmd, args) {
+    if (!wc) throw new Error('运行时未就绪');
+    var proc = await wc.spawn(cmd, args, { terminal: { cols: 100, rows: 30 } });
+    runningProcesses.push(proc);
+    proc.output.pipeTo(new WritableStream({
+      write: function (chunk) { write(chunk); }
+    })).catch(function () { /* ignore */ });
+    proc.exit.then(function () {
+      var i = runningProcesses.indexOf(proc);
+      if (i >= 0) runningProcesses.splice(i, 1);
+    });
+    return proc;
+  }
+
   async function runProcess(cmd, args, timeoutMs) {
     var proc = await wc.spawn(cmd, args, { terminal: { cols: 100, rows: 30 } });
     proc.output.pipeTo(new WritableStream({
@@ -464,6 +542,8 @@
       writeln('  ftc-sync              从编辑器工作区重新同步文件到容器');
       writeln('  clear                 清屏');
       writeln('  Ctrl+L                清屏');
+      writeln('  Ctrl+C / 右键         复制选中文本（无选区则中断）');
+      writeln('  Ctrl+V / 右键粘贴     粘贴到命令行');
       prompt();
       return;
     }
@@ -487,15 +567,10 @@
         return;
       }
       if (cmd === 'npm' && (args[0] === 'run' || args[0] === 'start')) {
-        var script = args[0] === 'start' ? 'start' : (args[1] || 'start');
-        var entry = 'index.js';
-        var syncMod = window.FTCWorkspaceSync;
-        if (syncMod) {
-          var synced = await syncMod.syncTo(inst);
-          if (synced) entry = syncMod.detectEntry(synced.tree) || entry;
-        }
-        writeln('> workspace@1.0.0 ' + script + '  (' + entry + ')');
-        await runProcess('node', [entry], 60000);
+        // 真跑 npm 脚本，不再自己模拟成 node <entry> —— 否则 vite/webpack
+        // 这类 dev server 会被当成普通 JS 加载，.vue/.tsx 直接报错。
+        // dev/start 通常是长驻服务：启动后不阻塞命令行，输出继续流式打印。
+        await runProcessDetached(cmd, args);
         prompt();
         return;
       }
@@ -530,9 +605,32 @@
       ';--ftc-cursor-color:' + t.theme.cursor +
       ';padding:6px 12px;box-sizing:border-box;overflow:hidden;';
     container.appendChild(host);
-    // 点终端任意处都聚焦输入，光标常显（原生终端行为）。
-    host.addEventListener('mousedown', function () {
+    // 点终端聚焦输入，但拖拽选中文本时不要抢焦点/清选区（否则无法复制）。
+    var mouseDownAt = null;
+    host.addEventListener('mousedown', function (ev) {
+      mouseDownAt = { x: ev.clientX, y: ev.clientY };
+    });
+    host.addEventListener('mouseup', function (ev) {
+      if (!mouseDownAt) return;
+      var moved = Math.abs(ev.clientX - mouseDownAt.x) + Math.abs(ev.clientY - mouseDownAt.y);
+      mouseDownAt = null;
+      if (moved > 3) return; // 拖选文本：不动焦点，保留选区
       setTimeout(function () { try { if (term) term.focus(); } catch (e) {} }, 0);
+    });
+    // 右键：有选区就复制（原生终端习惯），没选区交给系统菜单。
+    host.addEventListener('contextmenu', function (ev) {
+      if (!term || !term.hasSelection || !term.hasSelection()) return;
+      ev.preventDefault();
+      copySelection();
+    });
+    // 浏览器 paste 事件（Ctrl+Shift+V / 右键粘贴）：把文本送进行编辑。
+    host.addEventListener('paste', function (ev) {
+      var text = ev.clipboardData && ev.clipboardData.getData('text');
+      if (!text) return;
+      ev.preventDefault();
+      inputLine = inputLine.slice(0, cursorPos) + text + inputLine.slice(cursorPos);
+      cursorPos += text.length;
+      redrawLine();
     });
 
     term = new Mod.Terminal({
