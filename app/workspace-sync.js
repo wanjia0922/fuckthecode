@@ -19,7 +19,7 @@
   var SKIP_DIRS = /^(node_modules|\.git|dist|build|out|\.vscode|\.cache|coverage|tmp|temp)$/i;
   var MAX_FILES = 400;
   var MAX_SIZE = 2 * 1024 * 1024; // 单文件 2MB 上限
-  var TEXT_EXT = /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|json|md|txt|html|css|scss|less|yml|yaml|xml|svg|sh|env|gitignore|lock)$/i;
+  var TEXT_EXT = /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|vue|svelte|json|md|txt|html|htm|css|scss|sass|less|styl|yml|yaml|xml|svg|sh|env|gitignore|npmrc|editorconfig|lock|cfg|conf|toml)$/i;
   var treeCache = null;
   var lastSync = 0;
 
