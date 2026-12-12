@@ -1,0 +1,175 @@
+/* 把 VS Code Web 工作区（File System Access API 打开的文件夹）同步到 WebContainer。
+ *
+ * VS Code 把用户打开的目录句柄存进 IndexedDB：
+ *   DB    vscode-web-db (v3)
+ *   store vscode-filehandles-store
+ *   key   /<文件夹名>   value FileSystemDirectoryHandle
+ * 本模块读出这些句柄，递归展开成 WebContainer 的 mount 树，让终端和运行按钮
+ * 面对的是真实项目文件，而不是「当前编辑器内容转换出的 index.js」。
+ *
+ * 同步时机：每次运行前调用 sync() 重新扫描（拿到编辑器最新保存内容）；
+ * 终端里也可用 `ftc-sync` 命令手动刷新。编辑后先保存，再运行/刷新即可同步。
+ */
+(function () {
+  'use strict';
+
+  var DB_NAME = 'vscode-web-db';
+  var DB_VERSION = 3;
+  var STORE = 'vscode-filehandles-store';
+  var SKIP_DIRS = /^(node_modules|\.git|dist|build|out|\.vscode|\.cache|coverage|tmp|temp)$/i;
+  var MAX_FILES = 400;
+  var MAX_SIZE = 2 * 1024 * 1024; // 单文件 2MB 上限
+  var TEXT_EXT = /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|json|md|txt|html|css|scss|less|yml|yaml|xml|svg|sh|env|gitignore|lock)$/i;
+  var treeCache = null;
+  var lastSync = 0;
+
+  function openDb() {
+    return new Promise(function (resolve, reject) {
+      var req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onerror = function () { reject(req.error || new Error('打开 IndexedDB 失败')); };
+      req.onupgradeneeded = function () {
+        var db = req.result;
+        if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
+      };
+      req.onsuccess = function () { resolve(req.result); };
+    });
+  }
+
+  function readAllHandles() {
+    return openDb().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(STORE, 'readonly');
+        var store = tx.objectStore(STORE);
+        var keysReq = store.getAllKeys();
+        var valsReq = store.getAll();
+        tx.oncomplete = function () {
+          db.close();
+          var out = [];
+          var keys = keysReq.result || [];
+          var vals = valsReq.result || [];
+          for (var i = 0; i < vals.length; i++) {
+            var h = vals[i];
+            if (h && h.kind === 'directory' && typeof h.getDirectoryHandle === 'function') {
+              out.push({ name: String(keys[i] || h.name || 'workspace').replace(/^\//, ''), handle: h });
+            }
+          }
+          resolve(out);
+        };
+        tx.onerror = function () { db.close(); reject(tx.error || new Error('读取句柄失败')); };
+      });
+    });
+  }
+
+  function isTextFile(name) {
+    return TEXT_EXT.test(name) || /^(package\.json|README|LICENSE|Makefile|Dockerfile)$/i.test(name);
+  }
+
+  // 把 FileSystemDirectoryHandle 递归展开成 WebContainer mount 树。
+  function walkDir(handle, prefix, stats) {
+    var result = {};
+    return new Promise(function (resolve, reject) {
+      var items = [];
+      var iter = handle.entries ? handle.entries() : null;
+      if (!iter) { reject(new Error('目录句柄不支持 entries()')); return; }
+      function next() {
+        iter.next().then(function (r) {
+          if (r.done) { resolve(result); return; }
+          var name = r.value[0];
+          var h = r.value[1];
+          var rel = prefix ? prefix + '/' + name : name;
+          if (h.kind === 'directory') {
+            if (SKIP_DIRS.test(name)) { next(); return; }
+            walkDir(h, rel, stats).then(function (sub) {
+              result[name] = { directory: sub };
+              next();
+            }).catch(reject);
+            return;
+          }
+          if (stats.files >= MAX_FILES || !isTextFile(name)) { next(); return; }
+          h.getFile().then(function (f) {
+            stats.files++;
+            if (f.size > MAX_SIZE) { next(); return; }
+            return f.text().then(function (text) {
+              result[name] = { file: { contents: text } };
+              next();
+            });
+          }).catch(reject);
+        }).catch(reject);
+      }
+      next();
+    });
+  }
+
+  function scan() {
+    return readAllHandles().then(function (dirs) {
+      if (!dirs.length) { treeCache = null; return null; }
+      var stats = { files: 0 };
+      return Promise.all(dirs.map(function (d) {
+        var rootName = d.name.replace(/[\\/]/g, '_') || 'workspace';
+        return walkDir(d.handle, '', stats).then(function (tree) {
+          return { root: rootName, tree: tree };
+        });
+      })).then(function (parts) {
+        // 单文件夹直接挂到根；多文件夹各自一个子目录，避免 package.json 冲突。
+        var merged = {};
+        if (parts.length === 1) {
+          merged = parts[0].tree;
+        } else {
+          parts.forEach(function (p) { merged[p.root] = { directory: p.tree }; });
+        }
+        treeCache = { tree: merged, roots: parts.map(function (p) { return p.root; }), files: stats.files, at: Date.now() };
+        lastSync = Date.now();
+        return treeCache;
+      });
+    });
+  }
+
+  // 找入口：优先 package.json 的 scripts.start / main，然后 index.* / main.* / app.*
+  function detectEntry(tree) {
+    if (!tree || typeof tree !== 'object') return null;
+    var pkgNode = tree['package.json'];
+    var scripts = {};
+    if (pkgNode && pkgNode.file && pkgNode.file.contents) {
+      try {
+        var pkg = JSON.parse(pkgNode.file.contents);
+        scripts = pkg.scripts || {};
+        if (pkg.main) {
+          var main = pkg.main.replace(/^\.\//, '');
+          if (tree[main] && tree[main].file) return main;
+        }
+      } catch (e) { /* 忽略坏 package.json */ }
+    }
+    var startCmd = scripts.start || scripts.dev || '';
+    var m = /(?:node|tsx|ts-node)\s+(?:--\w+\s+)*([^\s]+\.(?:js|mjs|cjs|ts|mts|cts|tsx))/i.exec(startCmd);
+    if (m && tree[m[1]] && tree[m[1]].file) return m[1];
+    var candidates = ['index.ts', 'index.mts', 'index.js', 'index.mjs', 'index.cjs',
+      'main.ts', 'main.js', 'app.ts', 'app.js', 'src/index.ts', 'src/index.js'];
+    for (var i = 0; i < candidates.length; i++) {
+      var parts = candidates[i].split('/');
+      var node = tree;
+      for (var j = 0; j < parts.length; j++) {
+        node = node && node[parts[j]];
+        if (node && node.directory) node = node.directory;
+      }
+      if (node && node.file) return candidates[i];
+    }
+    return null;
+  }
+
+  function syncTo(wc) {
+    if (!wc || !wc.fs) return Promise.resolve(null);
+    return scan().then(function (info) {
+      if (!info || !Object.keys(info.tree).length) return null;
+      return wc.mount(info.tree).then(function () { return info; });
+    });
+  }
+
+  window.FTCWorkspaceSync = {
+    scan: scan,
+    syncTo: syncTo,
+    detectEntry: detectEntry,
+    get tree() { return treeCache; },
+    get lastSync() { return lastSync; },
+    get fileCount() { return treeCache ? treeCache.files : 0; }
+  };
+})();

@@ -2,12 +2,13 @@
  *
  * 形态：
  *  - File 菜单项 / 编辑器右侧运行按钮 / Ctrl+Alt+R
- *  - 当前编辑器内容 → 临时 VFS → node 执行 → VS Code 原生 Terminal 输出
- *  - 终端由 webcontainer-terminal.js 提供（xterm + WebContainer 进程）
+ *  - 打开的工作区文件夹 → workspace-sync.js 扫描 → WebContainer mount → 执行入口
+ *  - 没有工作区时回退：当前编辑器内容 → 临时 VFS → node 执行
+ *  - 输出走 VS Code 原生 Terminal 里的 WebContainer 终端
  *  - TS 优先用 Node 24 自带类型擦除，失败再回退到 npm + tsx
  *
- * 边界（当前分支是实验原型）：
- *  - WebContainer 的 VFS 与 VS Code 工作区不是同一个文件系统，只同步「当前编辑器内容」
+ * 边界：
+ *  - 工作区同步基于 File System Access API 的目录句柄；编辑后需保存再运行/刷新
  *  - 首次 boot 要从 StackBlitz CDN 拉运行时，需要联网
  *  - 不支持需要原生 .node 插件 / 真实 socket 的项目
  */
@@ -317,8 +318,42 @@
   async function run() {
     showTerminal();
     try {
+      // 先扫工作区（只读 IDB，不依赖 WC）。保留 readActiveCode 在前，让
+      // showTerminal 的 open() 先完成 iframe 握手，避免 boot 竞争卡死。
+      var sync = window.FTCWorkspaceSync;
+      var info = null;
+      if (sync && typeof sync.scan === 'function') {
+        info = await sync.scan();
+      }
+
+      log('────────────────────────────────\n', true);
+
+      // 工作区模式：挂载真实文件夹，按入口运行。
+      if (info && Object.keys(info.tree || {}).length) {
+        var entry = sync.detectEntry(info.tree);
+        log('✓ 已同步工作区：' + info.roots.join(', ') + '（' + info.files + ' 个文件）\n');
+        if (!entry) {
+          log('✗ 找不到入口文件。需要 package.json 的 scripts.start/main，或 index.js / index.ts。\n');
+          window.__ftcWcLastError = 'no entry found';
+          return;
+        }
+        var wcInst = await boot();
+        await sync.syncTo(wcInst);
+        log('$ node ' + entry + '\n');
+        var wexit = await spawnAndWait('node', [entry]);
+        if (wexit !== 0 && /\.(ts|mts|cts)$/.test(entry)) {
+          log('\nnode 直接运行 TS 失败，回退到 tsx…\n');
+          var wi = await spawnAndWait('npm', ['install', 'tsx']);
+          if (wi === 0) wexit = await spawnAndWait('npx', ['tsx', entry]);
+        }
+        window.__ftcWcLastExit = wexit;
+        window.__ftcWcLastOutput = lastOutput;
+        return;
+      }
+
+      // 回退：没有工作区文件夹，用当前编辑器内容走单文件模式。
       var code = await readActiveCode();
-      if (!code || !code.trim()) { log('当前编辑器没有代码。\n', true); return; }
+      if (!code || !code.trim()) { log('当前编辑器没有代码，也没有打开的工作区文件夹。\n', true); return; }
       var name = activeFileName();
       var ext = inferExt(name, code);
       var isEsm = /\bimport\s+[^;]*\bfrom\b|\bexport\s+(default|const|function|class)\b/.test(code);
@@ -330,7 +365,6 @@
         type: isEsm ? 'module' : 'commonjs'
       };
 
-      log('────────────────────────────────\n', true);
       log('$ ' + name + '  →  ' + file + '   [' + (isEsm ? 'ESM' : 'CJS') + ']\n');
       var instance = await boot();
       await instance.mount({

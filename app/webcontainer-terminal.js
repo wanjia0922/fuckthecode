@@ -92,8 +92,13 @@
   }
 
   function readTheme() {
-    var monaco = document.querySelector('.monaco-editor');
-    var viewLines = document.querySelector('.monaco-editor .view-lines');
+    // 必须限定在主编辑器区：打开 Chat / 辅助侧栏后，DOM 里会多出 chat 输入框
+    // 自带的 .monaco-editor，且位置更靠前。用 document.querySelector 会命中它，
+    // 读到 UI 字体栈（"Segoe WPC", "Segoe UI", sans-serif...）和 13px 字号，
+    // 把终端改成比例字体 —— 字符宽度不等、间距看起来变大。
+    var part = document.querySelector('.part.editor');
+    var monaco = part ? part.querySelector('.monaco-editor') : null;
+    var viewLines = part ? part.querySelector('.monaco-editor .view-lines') : null;
     var scope = monaco || document.body;
     var stack = 'Consolas, "Courier New", monospace';
     var fontSize = 14;
@@ -103,6 +108,11 @@
       var px = parseFloat(cs.fontSize);
       if (px > 0) fontSize = px;
     }
+    // 终端只接受等宽字体栈：sans-serif 排在 monospace 前说明读到了 UI 字体，
+    // 直接用默认等宽栈，避免比例字体把字符间距撑开。
+    var iSans = stack.toLowerCase().indexOf('sans-serif');
+    var iMono = stack.toLowerCase().indexOf('monospace');
+    if (iSans >= 0 && (iMono < 0 || iSans < iMono)) stack = 'Consolas, "Courier New", monospace';
     var bg = cssVar(scope, '--vscode-terminal-background', '') ||
       cssVar(scope, '--vscode-editor-background', '#1e1e1e');
     var fg = cssVar(scope, '--vscode-terminal-foreground', '#cccccc');
@@ -449,8 +459,9 @@
       writeln('  cat <file>            查看文件');
       writeln('  pwd                   当前目录');
       writeln('  npm install <pkg>     安装依赖（例如 npm install chalk）');
-      writeln('  npm run start         运行项目');
+      writeln('  npm run start         运行工作区入口（package.json / index.js）');
       writeln('  node <file>           运行 JS（例如 node index.js）');
+      writeln('  ftc-sync              从编辑器工作区重新同步文件到容器');
       writeln('  clear                 清屏');
       writeln('  Ctrl+L                清屏');
       prompt();
@@ -464,10 +475,27 @@
     try {
       var inst = await boot();
       if (cmd === 'pwd') { writeln(inst.workdir || '/'); prompt(); return; }
+      if (cmd === 'ftc-sync') {
+        var sync = window.FTCWorkspaceSync;
+        if (!sync) { writeln('\x1b[31m工作区同步模块未加载\x1b[0m'); prompt(); return; }
+        var info = await sync.syncTo(inst);
+        if (!info) { writeln('\x1b[33m没有打开的工作区文件夹\x1b[0m'); prompt(); return; }
+        writeln('\x1b[32m✓ 已同步 ' + info.files + ' 个文件：' + info.roots.join(', ') + '\x1b[0m');
+        var e = sync.detectEntry(info.tree);
+        if (e) writeln('入口：' + e);
+        prompt();
+        return;
+      }
       if (cmd === 'npm' && (args[0] === 'run' || args[0] === 'start')) {
         var script = args[0] === 'start' ? 'start' : (args[1] || 'start');
-        writeln('> workspace@1.0.0 ' + script);
-        await runProcess('node', ['index.js'], 60000);
+        var entry = 'index.js';
+        var syncMod = window.FTCWorkspaceSync;
+        if (syncMod) {
+          var synced = await syncMod.syncTo(inst);
+          if (synced) entry = syncMod.detectEntry(synced.tree) || entry;
+        }
+        writeln('> workspace@1.0.0 ' + script + '  (' + entry + ')');
+        await runProcess('node', [entry], 60000);
         prompt();
         return;
       }
@@ -523,7 +551,7 @@
     // 原生行编辑：所有键盘输入经 onData，字符由 xterm 直接渲染在终端行上。
     term.onData(handleData);
     // 不写大标题：会跟 VS Code 原生 Terminal 标签栏重叠。
-    writeln('\x1b[2mWebContainer · Node.js 运行在浏览器里\x1b[0m');
+    writeln('\x1b[2mWebContainer · Node.js in browser Terminal\x1b[0m');
     writeln('输入 \x1b[1;33mhelp\x1b[0m 查看命令。试试：\x1b[1;33mnpm install chalk\x1b[0m 然后 \x1b[1;33mnode index.js\x1b[0m');
     prompt();
     // xterm 自带隐藏 textarea 接收键盘；聚焦它让用户输入直接落到终端行编辑。
