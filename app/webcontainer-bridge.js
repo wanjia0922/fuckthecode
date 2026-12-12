@@ -330,21 +330,42 @@
 
       // 工作区模式：挂载真实文件夹，按入口运行。
       if (info && Object.keys(info.tree || {}).length) {
-        var entry = sync.detectEntry(info.tree);
+        var plan = sync.detectRun ? sync.detectRun(info.tree) : null;
         log('✓ 已同步工作区：' + info.roots.join(', ') + '（' + info.files + ' 个文件）\n');
-        if (!entry) {
-          log('✗ 找不到入口文件。需要 package.json 的 scripts.start/main，或 index.js / index.ts。\n');
+        if (!plan) {
+          log('✗ 找不到可运行入口。需要 package.json 的 scripts.dev/start，或 index/main 文件。\n');
           window.__ftcWcLastError = 'no entry found';
           return;
         }
         var wcInst = await boot();
         await sync.syncTo(wcInst);
-        log('$ node ' + entry + '\n');
-        var wexit = await spawnAndWait('node', [entry]);
-        if (wexit !== 0 && /\.(ts|mts|cts)$/.test(entry)) {
-          log('\nnode 直接运行 TS 失败，回退到 tsx…\n');
-          var wi = await spawnAndWait('npm', ['install', 'tsx']);
-          if (wi === 0) wexit = await spawnAndWait('npx', ['tsx', entry]);
+        log('$ ' + plan.label + '\n');
+        var wexit = 0;
+        if (plan.kind === 'server') {
+          // 开发服务器是长驻进程，不等 exit。进程保持运行，server-ready
+          // 事件会把可点击 URL 写进终端。
+          currentProcess = await wcInst.spawn(plan.command, plan.args);
+          currentProcess.output.pipeTo(new WritableStream({
+            write: function (chunk) {
+              var raw = String(chunk);
+              lastOutput += raw.replace(/\u001b\[[0-9;]*m/g, '');
+              if (termApi() && termApi().stream) termApi().stream(raw);
+              else if (termApi()) termApi().write(raw);
+            }
+          }));
+          currentProcess.exit.then(function (code) {
+            window.__ftcWcLastExit = code;
+          });
+          // 开发服务器长驻，不等 exit；启动即视为成功，让 run() 返回并落提示符。
+          window.__ftcWcLastExit = 0;
+          await wait(1500);
+        } else {
+          wexit = await spawnAndWait(plan.command, plan.args);
+          if (wexit !== 0 && /\.(ts|mts|cts)$/.test(plan.args[0])) {
+            log('\nnode 直接运行 TS 失败，回退到 tsx…\n');
+            var wi = await spawnAndWait('npm', ['install', 'tsx']);
+            if (wi === 0) wexit = await spawnAndWait('npx', ['tsx', plan.args[0]]);
+          }
         }
         window.__ftcWcLastExit = wexit;
         window.__ftcWcLastOutput = lastOutput;

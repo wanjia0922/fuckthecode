@@ -143,7 +143,9 @@
     var m = /(?:node|tsx|ts-node)\s+(?:--\w+\s+)*([^\s]+\.(?:js|mjs|cjs|ts|mts|cts|tsx))/i.exec(startCmd);
     if (m && tree[m[1]] && tree[m[1]].file) return m[1];
     var candidates = ['index.ts', 'index.mts', 'index.js', 'index.mjs', 'index.cjs',
-      'main.ts', 'main.js', 'app.ts', 'app.js', 'src/index.ts', 'src/index.js'];
+      'main.ts', 'main.js', 'app.ts', 'app.js',
+      'src/index.ts', 'src/index.js', 'src/index.tsx', 'src/index.jsx',
+      'src/main.ts', 'src/main.js', 'src/main.tsx', 'src/main.jsx', 'src/main.mjs'];
     for (var i = 0; i < candidates.length; i++) {
       var parts = candidates[i].split('/');
       var node = tree;
@@ -154,6 +156,37 @@
       if (node && node.file) return candidates[i];
     }
     return null;
+  }
+
+  // 决定怎么跑这个项目：开发服务器（vite/next/nuxt…）用 npm run，
+  // 普通 Node 脚本用 node <entry>。WebContainer 的 server-ready 只在长驻
+  // 服务进程里触发，所以前端项目必须走 dev server 而不是 node 入口。
+  function detectRun(tree) {
+    if (!tree) return null;
+    var scripts = {};
+    var pkgNode = tree['package.json'];
+    if (pkgNode && pkgNode.file && pkgNode.file.contents) {
+      try { scripts = JSON.parse(pkgNode.file.contents).scripts || {}; } catch (e) {}
+    }
+    var devCmd = scripts.dev || '';
+    var startCmd = scripts.start || '';
+    var serverRe = /\b(vite|next|nuxt|webpack|dev-server|serve|http-server|astro|svelte-kit)\b/i;
+    var runnerRe = /\b(node|tsx|ts-node)\b/i;
+
+    if (devCmd && serverRe.test(devCmd)) {
+      return { kind: 'server', command: 'npm', args: ['run', 'dev'], label: 'npm run dev' };
+    }
+    if (startCmd && serverRe.test(startCmd)) {
+      return { kind: 'server', command: 'npm', args: ['run', 'start'], label: 'npm start' };
+    }
+    if (devCmd && runnerRe.test(devCmd)) {
+      return { kind: 'server', command: 'npm', args: ['run', 'dev'], label: 'npm run dev' };
+    }
+    if (startCmd && runnerRe.test(startCmd)) {
+      return { kind: 'server', command: 'npm', args: ['run', 'start'], label: 'npm start' };
+    }
+    var entry = detectEntry(tree);
+    return entry ? { kind: 'node', command: 'node', args: [entry], label: 'node ' + entry, entry: entry } : null;
   }
 
   function syncTo(wc) {
@@ -168,6 +201,7 @@
     scan: scan,
     syncTo: syncTo,
     detectEntry: detectEntry,
+    detectRun: detectRun,
     get tree() { return treeCache; },
     get lastSync() { return lastSync; },
     get fileCount() { return treeCache ? treeCache.files : 0; }
