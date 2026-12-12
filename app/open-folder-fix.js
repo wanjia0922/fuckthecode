@@ -7,15 +7,13 @@
  * workbench.action.addRootFolder。后者走完整的 showOpenDialog 分支，能正常
  * 调起系统目录选择器并挂载为工作区根目录。
  *
- * 覆盖入口：
- *  - 欢迎页 watermark 的「Open Folder」按钮（aria-label 含 Open Folder）
- *  - File 菜单里标签为 Open Folder... 的原生 action
- *  - 命令面板里同样标签的 quick-input 项（点击时）
+ * 覆盖入口：欢迎页 watermark 按钮、File 菜单、命令面板鼠标点击条目。
  */
 (function () {
   'use strict';
 
   var MOD_URL = null;
+  var commandsCache = null;
   var cmdPromise = null;
 
   function moduleUrl() {
@@ -27,17 +25,55 @@
     return MOD_URL;
   }
 
+  // 页面加载即预取 commands，避免点击时才异步 import 导致用户手势过期。
+  function prefetch() {
+    if (cmdPromise) return cmdPromise;
+    cmdPromise = import(moduleUrl()).then(function (m) {
+      commandsCache = m.commands;
+      badge('ready');
+      return m.commands;
+    }).catch(function (e) {
+      badge('cmd-load-fail: ' + (e && e.message || e));
+      throw e;
+    });
+    return cmdPromise;
+  }
+
   function runAddRootFolder() {
-    if (!cmdPromise) cmdPromise = import(moduleUrl()).then(function (m) { return m.commands; });
-    cmdPromise.then(function (commands) {
+    if (commandsCache) {
+      // 同步执行，保住 transient user activation —— showDirectoryPicker 必须有用户手势。
+      try {
+        badge('exec addRootFolder');
+        var p = commandsCache.executeCommand('workbench.action.addRootFolder');
+        if (p && p.then) p.catch(function (e) { badge('exec-fail: ' + (e && e.message || e)); });
+      } catch (e) {
+        badge('exec-throw: ' + (e && e.message || e));
+      }
+      return;
+    }
+    prefetch().then(function (commands) {
+      badge('exec(async) addRootFolder');
       return commands.executeCommand('workbench.action.addRootFolder');
     }).catch(function (e) {
-      console.warn('[FTC] Open Folder 改道失败', e);
+      badge('async-fail: ' + (e && e.message || e));
     });
   }
 
-  // 判断一个可点击元素是不是「Open Folder」入口。用 aria-label 和文本兜底，
-  // 避免依赖 VS Code 内部 class 名（版本升级会变）。
+  // 右下角诊断角标：脚本是否在跑、卡在哪一步，用户一眼可见。
+  var badgeEl = null;
+  function badge(msg) {
+    window.__ftcOpenFolderLog = (window.__ftcOpenFolderLog || []).concat(String(msg));
+    if (!badgeEl) {
+      badgeEl = document.createElement('div');
+      badgeEl.id = 'ftc-openfolder-badge';
+      badgeEl.style.cssText = 'position:fixed;right:8px;bottom:8px;z-index:2147483000;' +
+        'max-width:340px;padding:4px 8px;border-radius:3px;font:11px Consolas,monospace;' +
+        'background:rgba(0,0,0,.78);color:#dcdcaa;pointer-events:none;opacity:.85;';
+      (document.body || document.documentElement).appendChild(badgeEl);
+    }
+    badgeEl.textContent = 'FTC OpenFolder: ' + msg;
+  }
+
   function isOpenFolderAction(el) {
     if (!el || !el.closest) return false;
     var label = (el.getAttribute('aria-label') || '') + ' ' + (el.textContent || '');
@@ -47,30 +83,26 @@
   function onCaptureClick(ev) {
     var t = ev.target;
     if (!t || !t.closest) return;
-    // watermark：a.watermark-entry；菜单/quick input：.action-label / .monaco-list-row
-    var action = t.closest('a.watermark-entry, a.action-label, .action-menu-item, .monaco-list-row');
+    var action = t.closest('a.watermark-entry, a.action-label, .action-menu-item, .monaco-list-row, button');
     if (!action || !isOpenFolderAction(action)) return;
-    // 只拦真正会触发 workbench.action.files.openFolder 的入口，别误伤
-    // 「Open Folder Settings」「Add Folder to Workspace」这类同名前缀项。
     var label = (action.getAttribute('aria-label') || '') + ' ' + (action.textContent || '');
     if (/open folder settings/i.test(label) || /add folder to workspace/i.test(label)) return;
     ev.preventDefault();
     ev.stopImmediatePropagation();
     window.__ftcOpenFolderFixed = (window.__ftcOpenFolderFixed || 0) + 1;
+    badge('clicked #' + window.__ftcOpenFolderFixed);
     runAddRootFolder();
   }
 
   function start() {
-    // 捕获阶段先于 VS Code 的委托监听，能在命令执行前掐掉原生 handler。
     document.addEventListener('click', onCaptureClick, true);
-
-    // 键盘快捷键 Ctrl+K Ctrl+O 是 chord，VS Code 的 keybinding 服务不经过 DOM  click。
-    // 无法从 ESM 导出的 commands 覆盖命令（只有 executeCommand），所以这里不拦快捷键；
-    // watermark 按钮和菜单是用户主路径。命令面板用鼠标点条目时走上面的 click 拦截。
+    badge('loaded');
+    prefetch();
   }
 
   window.FTCOpenFolderFix = {
-    get count() { return window.__ftcOpenFolderFixed || 0; }
+    get count() { return window.__ftcOpenFolderFixed || 0; },
+    get log() { return window.__ftcOpenFolderLog || []; }
   };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
