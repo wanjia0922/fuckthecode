@@ -361,7 +361,7 @@ const shellFiles = walk(WEB, WEB).filter(f => !f.startsWith('vscode/'));
 const extFiles = existsSync(join(WEB, 'extensions')) ? walk(join(WEB, 'extensions'), WEB) : [];
 const vscodeFiles = walk(VSCODE, WEB);
 // 盐值变更会强制生成新缓存版本，用于 SW 逻辑升级后让浏览器更新
-const SW_SALT = 'v34-terminal-and-turbo-proxy';
+const SW_SALT = 'v35-headless-cache-restored';
 // 产物清单也参与版本：VS Code 产物更新（含长文件名修复）后必须让浏览器换缓存，
 // 否则离线用户会一直用旧缓存里文件名被截断的资源。
 const version = createHash('sha256')
@@ -611,14 +611,18 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // WebContainer 运行时：iframe / wasm / js / npm 代理全部走同源 /headless 和 /__wc/*。
+  // /w/v19/* 是 turbo 代理路径，不缓存也不走导航兜底。
+  if (url.pathname.startsWith('/w/v19/')) return;
+
+  // WebContainer 运行时：iframe / wasm / js / npm 代理全部走同源 /__wc/*。
   // 旧版本还会缓存第三方直连请求，保留兼容。
   const h = url.hostname;
   // 根路径运行时资源也要缓存：iframe.9d3f0376.html / fetch.worker.9d3f0376.js /
   // full_bin_index.9d3f0376 等，白名单精确匹配，避免误伤 VS Code 自己的 hash 资源。
   const isWcRootAsset = /^\\/(full_bin_index|bin_index|npm_index|yarn_index|iframe(-webkit)?|fetch\\.worker|\\.localservice@[^\\/]+)\\.([0-9a-f]{8})(\\.[a-z]+)?$/i.test(url.pathname);
-  // /headless 不缓存：它是运行时配置入口，代理改写（turboBaseUrl 等）必须实时生效。
-  const isWcRuntime = url.pathname.startsWith('/__wc/') || isWcRootAsset ||
+  // /headless 必须由 SW 从 Cache API 提供：实测 fetch 转发或不拦截都会
+  // 破坏 iframe 的跨源隔离握手，boot 永久 pending。配置改写靠 SW_SALT 升级刷新。
+  const isWcRuntime = url.pathname === '/headless' || url.pathname.startsWith('/__wc/') || isWcRootAsset ||
     h === 'stackblitz.com' || h === 'w-credentialless-staticblitz.com' ||
     h.endsWith('.staticblitz.com') || h === 'registry.npmjs.org';
   if (req.method === 'GET' && isWcRuntime) {
@@ -721,6 +725,38 @@ self.addEventListener('fetch', event => {
 `;
 
 writeFileSync(join(WEB, 'sw.js'), sw, 'utf8');
+
+// 5b. 一次性缓存失效脚本：源码升级后，浏览器里可能还留着旧 SW 版本和旧
+// Cache Storage（旧 webcontainer-*.js 带 bug）。让页面加载时自动注销所有 SW、
+// 删掉旧缓存并重载一次，用户只需刷新一次即可拿到新代码，无需手动 DevTools。
+// 保留用户安装的扩展缓存（ftc-user-ext-*）与 WebContainer 运行时缓存
+// （ftc-wc-runtime-*），它们跨版本有效。TOKEN 用 SW 版本号，清理过一次即跳过。
+const cacheBustTag = `<!-- FTC_CACHE_BUST_BEGIN -->
+<script>
+(function () {
+  var TOKEN = '${cacheName}', KEY = 'ftc-cache-bust-version';
+  try { if (localStorage.getItem(KEY) === TOKEN) return; } catch (e) { return; }
+  var jobs = [];
+  if (window.caches) jobs.push(caches.keys().then(function (ks) {
+    return Promise.all(ks.filter(function (k) {
+      return k.indexOf('ftc-user-ext') !== 0 && k.indexOf('ftc-wc-runtime') !== 0;
+    }).map(function (k) { return caches.delete(k); }));
+  }).catch(function () {}));
+  if ('serviceWorker' in navigator) jobs.push(navigator.serviceWorker.getRegistrations()
+    .then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister(); })); })
+    .catch(function () {}));
+  Promise.all(jobs).then(function () {
+    try { localStorage.setItem(KEY, TOKEN); } catch (e) {}
+    location.reload();
+  });
+})();
+</script>
+<!-- FTC_CACHE_BUST_END -->
+`;
+let wbHtml = readFileSync(wbPath, 'utf8');
+wbHtml = wbHtml.replace(/<!-- FTC_CACHE_BUST_BEGIN -->[\s\S]*?<!-- FTC_CACHE_BUST_END -->\s*/g, '');
+wbHtml = wbHtml.replace('</head>', cacheBustTag + '</head>');
+writeFileSync(wbPath, wbHtml, 'utf8');
 
 // 6. Cloudflare Workers Static Assets 单文件上限 25 MiB。
 // 新版 VS Code 有两个 main bundle 略超（25.1 MiB），预压缩成 .gz 后

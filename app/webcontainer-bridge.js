@@ -227,11 +227,11 @@
     var saved = '';
     try { saved = await navigator.clipboard.readText(); } catch (e) { /* 无权限就算了 */ }
     try {
-      await m.commands.executeCommand('editor.action.selectAll');
-      await m.commands.executeCommand('editor.action.clipboardCopyAction');
+      await m.executeCommand('editor.action.selectAll');
+      await m.executeCommand('editor.action.clipboardCopyAction');
       await wait(180);
       var text = await navigator.clipboard.readText();
-      try { await m.commands.executeCommand('cursorRight'); } catch (e) { /* 折叠选区 */ }
+      try { await m.executeCommand('cursorRight'); } catch (e) { /* 折叠选区 */ }
       try { if (saved) await navigator.clipboard.writeText(saved); } catch (e) { /* 恢复失败无所谓 */ }
       return text;
     } catch (e) {
@@ -248,23 +248,43 @@
     return 'js';
   }
 
+  function attach(instance) {
+    wc = instance;
+    if (!serverHook) {
+      serverHook = true;
+      wc.on('server-ready', function (port, url) {
+        log('\n✓ HTTP 服务就绪（端口 ' + port + '）：' + url + '\n');
+      });
+    }
+    return wc;
+  }
+
   function boot() {
     if (wc) return Promise.resolve(wc);
     if (bootPromise) return bootPromise;
-    // SDK 只读取 WEBCONTAINER_API_IFRAME_URL 的 origin，所以iframe路径用站点根 /headless。
-    // Cloudflare Worker / 本地服务器会把 /headless 和 /__wc/* 反向代理并缓存。
+    // WebContainer SDK 全局只允许一个实例。终端模块在页面加载时已 boot 一个，
+    // 这里再 boot 会抛 "Only a single WebContainer instance can be booted"，
+    // 且旧的 pending promise 永远不 settle。优先复用，绝不重复 boot。
+    var t = window.FTCTerminal;
+    if (t && typeof t.ensureRuntime === 'function') {
+      log('正在启动 WebContainer（首次需从同源代理拉取 Node 运行时，可能十几秒）…\n');
+      bootPromise = t.ensureRuntime().then(function (instance) {
+        attach(instance);
+        log('✓ 运行时就绪：' + (wc.workdir || '/') + '\n');
+        return wc;
+      }).catch(function (e) {
+        bootPromise = null;
+        throw e;
+      });
+      return bootPromise;
+    }
+    // 独立降级：终端模块未加载时仍可自行启动。
     globalThis.WEBCONTAINER_API_IFRAME_URL = location.origin;
     log('正在启动 WebContainer（首次需从同源代理拉取 Node 运行时，可能十几秒）…\n');
     bootPromise = import('/vendor/webcontainer/dist/index.js')
       .then(function (m) { return m.WebContainer.boot({ coep: 'credentialless' }); })
       .then(function (instance) {
-        wc = instance;
-        if (!serverHook) {
-          serverHook = true;
-          wc.on('server-ready', function (port, url) {
-            log('\n✓ HTTP 服务就绪（端口 ' + port + '）：' + url + '\n');
-          });
-        }
+        attach(instance);
         log('✓ 运行时就绪：' + (wc.workdir || '/') + '\n');
         return wc;
       })
@@ -278,7 +298,15 @@
   function spawnAndWait(cmd, args) {
     return wc.spawn(cmd, args).then(function (proc) {
       currentProcess = proc;
-      proc.output.pipeTo(new WritableStream({ write: function (chunk) { log(chunk); } }));
+      proc.output.pipeTo(new WritableStream({
+        write: function (chunk) {
+          var raw = String(chunk);
+          lastOutput += raw.replace(/\u001b\[[0-9;]*m/g, '');
+          // 程序输出原样流式写入，不补行；行尾状态由终端的 stream() 维护。
+          if (termApi() && termApi().stream) termApi().stream(raw);
+          else if (termApi()) termApi().write(raw);
+        }
+      }));
       return proc.exit.then(function (code) {
         if (currentProcess === proc) { currentProcess = null; }
         return code;
@@ -320,12 +348,16 @@
         var i = await spawnAndWait('npm', ['install', 'tsx']);
         if (i === 0) exit = await spawnAndWait('npx', ['tsx', file]);
       }
-      log('\n[进程退出码: ' + exit + ']\n');
       window.__ftcWcLastExit = exit;
       window.__ftcWcLastOutput = lastOutput;
     } catch (e) {
       log('\n✗ 运行失败：' + (e && e.message || e) + '\n');
       window.__ftcWcLastError = String(e && e.message || e);
+    } finally {
+      // 程序输出完落一个新提示符并把焦点交回终端，和真实 shell 一致：
+      // 点一次运行，终端就展开并停在可输入的提示符，不必再手动敲 Enter。
+      var t = termApi();
+      if (t && typeof t.prompt === 'function') t.prompt();
     }
   }
 
