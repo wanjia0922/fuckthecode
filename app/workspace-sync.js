@@ -79,21 +79,23 @@
           var rel = prefix ? prefix + '/' + name : name;
           if (h.kind === 'directory') {
             if (SKIP_DIRS.test(name)) { next(); return; }
+            // 单个子目录失效（句柄被删/权限收回）只跳过它，不能让整棵树失败。
             walkDir(h, rel, stats).then(function (sub) {
               result[name] = { directory: sub };
               next();
-            }).catch(reject);
+            }).catch(function () { next(); });
             return;
           }
           if (stats.files >= MAX_FILES || !isTextFile(name)) { next(); return; }
+          // 单个文件读不到（"A requested file or directory could not be found"）跳过即可。
           h.getFile().then(function (f) {
             stats.files++;
             if (f.size > MAX_SIZE) { next(); return; }
             return f.text().then(function (text) {
               result[name] = { file: { contents: text } };
               next();
-            });
-          }).catch(reject);
+            }).catch(function () { next(); });
+          }).catch(function () { next(); });
         }).catch(reject);
       }
       next();
@@ -104,12 +106,19 @@
     return readAllHandles().then(function (dirs) {
       if (!dirs.length) { treeCache = null; return null; }
       var stats = { files: 0 };
+      // 历史目录句柄里可能混着早已删掉/换位置的旧文件夹。任何一个失败就
+      // 抛错会让"重新选的文件夹"也跟着用不了 —— 逐个隔离，坏的跳过。
       return Promise.all(dirs.map(function (d) {
         var rootName = d.name.replace(/[\\/]/g, '_') || 'workspace';
         return walkDir(d.handle, '', stats).then(function (tree) {
           return { root: rootName, tree: tree };
-        });
-      })).then(function (parts) {
+        }).catch(function () { return null; });
+      })).then(function (all) {
+        var parts = all.filter(Boolean);
+        if (!parts.length) {
+          treeCache = null;
+          throw new Error('存的所有目录句柄都已失效。请在 VS Code 里 File > Close Folder，再 File > Open Folder 重新选择该文件夹。');
+        }
         // 单文件夹直接挂到根；多文件夹各自一个子目录，避免 package.json 冲突。
         var merged = {};
         if (parts.length === 1) {
