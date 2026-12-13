@@ -190,7 +190,7 @@
     if (serverHook) return;
     serverHook = true;
     // 终端里直接敲 npm run dev 也要有预览入口，不能依赖 bridge 的 run() 被调用过。
-    instance.on('server-ready', function (port, url) { setServerHint(url); });
+    instance.on('server-ready', function (port, url) { setServerHint(url, port); });
   }
 
   function boot() {
@@ -582,10 +582,25 @@
       writeln('  npm run start         运行工作区入口（package.json / index.js）');
       writeln('  node <file>           运行 JS（例如 node index.js）');
       writeln('  ftc-sync              从编辑器工作区重新同步文件到容器');
+      writeln('  ftc-preview           打开/刷新本地同源预览（绕开跨域预览 SW）');
       writeln('  clear                 清屏');
       writeln('  Ctrl+L                清屏');
       writeln('  Ctrl+C / 右键         复制选中文本（无选区则中断）');
       writeln('  Ctrl+V / 右键粘贴     粘贴到命令行');
+      prompt();
+      return;
+    }
+    if (line === 'ftc-preview') {
+      var pb = window.FTCPreviewBridge;
+      if (pb && pb.ready) {
+        writeln('\x1b[32m✓ 本地同源预览：' + pb.previewUrl() + '\x1b[0m');
+        openPreview(pb.previewUrl());
+      } else if (serverHintUrl) {
+        writeln('本地桥未就绪，回退到 WebContainer 预览地址。');
+        openPreview(serverHintUrl);
+      } else {
+        writeln('还没有 dev server 地址。先运行 npm run dev。');
+      }
       prompt();
       return;
     }
@@ -802,6 +817,8 @@
     var value = String(raw || '').trim();
     value = value.replace(/[),.;\]>]+$/, '');
     if (!/^https?:\/\//i.test(value)) return '';
+    // 本地同源预览（/__ftc_preview/*）不是用户本机的 localhost，别换成外部预览域。
+    if (value.indexOf(location.origin + '/__ftc_preview') === 0) return value;
     if (/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?/i.test(value) && serverHintUrl) {
       return serverHintUrl;
     }
@@ -849,16 +866,29 @@
     return previewOpenPromise;
   }
 
-  function setServerHint(url) {
+  // dev server 就绪后优先走本地同源预览（stdio 代理），失败才回退到
+  // WebContainer 的 server-ready URL。只在 URL 变化时开一次，避免重复事件狂开标签。
+  function autoOpenPreview(url, port) {
+    if (!url || url === lastAutoPreviewUrl) return;
+    lastAutoPreviewUrl = url;
+    var bridge = window.FTCPreviewBridge;
+    if (bridge && port && wc) {
+      bridge.start(wc, port).then(function (ok) {
+        if (ok) openPreview(bridge.previewUrl());
+        else openPreview(url);
+      }).catch(function () { openPreview(url); });
+    } else {
+      setTimeout(function () { openPreview(url); }, 120);
+    }
+  }
+
+  function setServerHint(url, port) {
     // server-ready 可能在终端面板还没挂载时触发；地址必须无条件记下来，
     // 否则用户点 Vite 的 localhost 链接时拿不到真实 WebContainer URL。
     serverHintUrl = String(url || '');
     var host = document.getElementById(TERM_ID);
     if (!host || !url) {
-      if (url && url !== lastAutoPreviewUrl) {
-        lastAutoPreviewUrl = url;
-        setTimeout(function () { openPreview(url); }, 120);
-      }
+      autoOpenPreview(url, port);
       return;
     }
     if (!serverHint || !serverHint.isConnected) {
@@ -889,11 +919,7 @@
     serverHint.appendChild(label);
     serverHint.appendChild(a);
     // 和 Markdown Preview 一样：服务就绪就把页面打开成编辑器标签，不用先找角标。
-    // 只在 URL 变化时开一次，避免 Vite 重连/server-ready 重复事件狂开标签。
-    if (url !== lastAutoPreviewUrl) {
-      lastAutoPreviewUrl = url;
-      setTimeout(function () { openPreview(url); }, 120);
-    }
+    autoOpenPreview(url, port);
   }
   function clearServerHint() {
     if (serverHint && serverHint.parentNode) serverHint.parentNode.removeChild(serverHint);

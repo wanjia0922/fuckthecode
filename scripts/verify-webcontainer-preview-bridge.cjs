@@ -1,0 +1,175 @@
+/* 回归：本地同源预览桥（stdio 代理）能从容器内 dev server 取回页面。
+ * 不依赖 WebContainer 的预览 SW / connect 弹窗 / COOP 握手。 */
+const { chromium } = require('playwright-core');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+
+const ORIGIN = process.env.FTC_ORIGIN || 'http://127.0.0.1:30080';
+// 每次重建都会换 cache-bust token。测试环境预置它，避免首屏 unregister +
+// reload 和 WebContainer / SW 初始化竞争，导致同一脚本结果不稳定。
+const workbenchHtml = readFileSync(join(__dirname, '..', 'web', 'vscode', 'index.html'), 'utf8');
+const cacheToken = (workbenchHtml.match(/TOKEN\s*=\s*'([^']+)'/) || [])[1] || '';
+const MARK = 'FT_PREVIEW_RENDER_OK';
+
+(async () => {
+  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  const ctx = await browser.newContext({ serviceWorkers: 'allow' });
+  if (cacheToken) {
+    await ctx.addInitScript(token => {
+      try { localStorage.setItem('ftc-cache-bust-version', token); } catch (e) {}
+    }, cacheToken);
+  }
+  const page = await ctx.newPage();
+  let pass = 0, fail = 0;
+  function check(label, ok, detail) {
+    console.log((ok ? 'PASS  ' : 'FAIL  ') + label + (detail ? '  -> ' + detail : ''));
+    ok ? pass++ : fail++;
+  }
+  const errors = [];
+  // 诊断脚本必须有硬超时：WebContainer 启动失败时 waitForFunction 会永久挂住。
+  const hardTimer = setTimeout(() => {
+    console.error('DIAG_TIMEOUT 脚本超过 6 分钟仍未结束，主动退出');
+    process.exit(2);
+  }, 6 * 60 * 1000);
+  hardTimer.unref();
+  page.on('pageerror', e => errors.push(e.message.slice(0, 200)));
+  page.on('console', m => {
+    if (/\[FTC preview bridge\]/.test(m.text())) console.log('BRIDGE_LOG', m.text().slice(0, 200));
+  });
+  page.on('response', r => {
+    if (r.url().indexOf('/__ftc_preview/') >= 0) console.log('PREVIEW_RES', r.status(), r.url().slice(0, 120));
+  });
+  page.on('requestfailed', r => {
+    if (r.url().indexOf('/__ftc_preview/') >= 0) {
+      console.log('PREVIEW_FAIL', r.failure() && r.failure().errorText, r.url().slice(0, 120));
+    }
+  });
+  page.on('request', r => {
+    if (r.url().indexOf('/__ftc_preview/') >= 0) {
+      console.log('PREVIEW_REQ', r.resourceType(), r.method(), r.url().slice(0, 120));
+    }
+  });
+  page.on('framenavigated', f => {
+    if (f.url().indexOf('/__ftc_preview/') >= 0 || f.url().indexOf('chrome-error') >= 0) {
+      console.log('FRAME_NAV', f.name(), f.url().slice(0, 120));
+    }
+  });
+
+  try {
+    await page.goto(ORIGIN + '/vscode/index.html', { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.waitForFunction(() => !!(window.FTCTerminal && window.FTCPreviewBridge));
+    // fresh context 会触发一次 cache-bust reload；必须等 SW 真正接管后才能验预览路由。
+    try {
+      await page.waitForFunction(() => !!(navigator.serviceWorker && navigator.serviceWorker.controller),
+        null, { timeout: 30000 });
+    } catch (e) {
+      const swState = await page.evaluate(async () => {
+        const regs = navigator.serviceWorker ? await navigator.serviceWorker.getRegistrations() : [];
+        return {
+          controller: navigator.serviceWorker && navigator.serviceWorker.controller
+            ? navigator.serviceWorker.controller.scriptURL : null,
+          regs: regs.map(r => ({ scope: r.scope, active: !!r.active, installing: !!r.installing, waiting: !!r.waiting })),
+          url: location.href
+        };
+      }).catch(err => ({ error: String(err) }));
+      console.log('SW_STATE', JSON.stringify(swState));
+      throw e;
+    }
+    check('预览桥模块已加载',
+      await page.evaluate(() => !!(window.FTCPreviewBridge && window.FTCPreviewBridge.start)));
+
+    await page.evaluate(() => window.FTCTerminal.open());
+    try {
+      await page.waitForFunction(() => window.FTCTerminal.ready, null, { timeout: 180000 });
+    } catch (e) {
+      const state = await page.evaluate(() => ({
+        ready: window.FTCTerminal && window.FTCTerminal.ready,
+        hasEnsure: !!(window.FTCTerminal && window.FTCTerminal.ensureRuntime),
+        sw: navigator.serviceWorker && navigator.serviceWorker.controller ? navigator.serviceWorker.controller.scriptURL : null
+      }));
+      console.log('TERM_STATE', JSON.stringify(state));
+      throw e;
+    }
+
+    // 容器内起一个 HTTP server：首页带标记，另有一个 JS 子资源验证路径转发。
+    await page.evaluate(async (mark) => {
+      const inst = await window.FTCTerminal.ensureRuntime();
+      await inst.fs.writeFile('preview-server.js', [
+        "import http from 'node:http';",
+        'http.createServer((req,res)=>{',
+        "  if(req.url.indexOf('/probe.js')===0){res.setHeader('content-type','application/javascript');res.end('window.__ftc_probe=1;');return;}",
+        "  res.setHeader('content-type','text/html');res.end('<h1>" + mark + "</h1>');",
+        "}).listen(5199,'0.0.0.0');",
+        'setInterval(()=>{},1000);'
+      ].join('\n'));
+      const p = await inst.spawn('node', ['preview-server.js']);
+      p.output.pipeTo(new WritableStream({ write() {} })).catch(() => {});
+    }, MARK);
+
+    let bridgeReady = false;
+    try {
+      await page.waitForFunction(() => window.FTCTerminal.previewUrl &&
+        window.FTCPreviewBridge && window.FTCPreviewBridge.ready, null, { timeout: 180000 });
+      bridgeReady = true;
+    } catch (e) {}
+    check('server-ready 后 stdio 预览桥已就绪', bridgeReady,
+      await page.evaluate(() => window.FTCPreviewBridge && window.FTCPreviewBridge.port));
+
+    // 核心断言：SW 拦截 /__ftc_preview/*，经 MessageChannel + 容器代理取回内容。
+    let htmlRes = null, jsRes = null;
+    try {
+      const out = await page.evaluate(async () => {
+        const a = await fetch('/__ftc_preview/index.html');
+        const b = await fetch('/__ftc_preview/probe.js');
+        return {
+          html: { status: a.status, ct: a.headers.get('content-type') || '', headers: [...a.headers.entries()], text: await a.text() },
+          js: { status: b.status, ct: b.headers.get('content-type') || '', headers: [...b.headers.entries()], text: await b.text() }
+        };
+      });
+      htmlRes = out.html;
+      jsRes = out.js;
+    } catch (e) { /* check 下记录失败 */ }
+    check('本地同源路径返回容器内首页',
+      !!htmlRes && htmlRes.status === 200 && htmlRes.text.indexOf(MARK) >= 0,
+      htmlRes && JSON.stringify({ status: htmlRes.status, ct: htmlRes.ct, headers: htmlRes.headers, text: htmlRes.text.slice(0, 120) }));
+    check('子资源路径正确转发且 MIME 正确',
+      !!jsRes && jsRes.status === 200 && /javascript/i.test(jsRes.ct) && /__ftc_probe/.test(jsRes.text),
+      jsRes && JSON.stringify({ status: jsRes.status, ct: jsRes.ct, text: jsRes.text.slice(0, 80) }));
+
+    // 预览标签确实打开，并且标签指向的是本地同源地址而非外部预览域。
+    const tabs = await page.evaluate(() =>
+      [...document.querySelectorAll('.tabs-container .tab .label-name')].map(x => x.textContent.trim()));
+    check('预览标签已自动打开', tabs.some(t => /预览 Vite/.test(t)), JSON.stringify(tabs));
+
+    // 用真实 iframe 再验一次：页面能渲染出标记，不是空白。
+    await page.evaluate(() => {
+      const el = document.createElement('iframe');
+      el.id = 'ftc-bridge-probe';
+      el.style.cssText = 'position:fixed;left:0;top:0;width:600px;height:400px;z-index:99999;';
+      el.src = '/__ftc_preview/index.html';
+      document.body.appendChild(el);
+    });
+    let frameText = '', frameUrls = [];
+    for (let i = 0; i < 15; i++) {
+      frameText = '';
+      frameUrls = [];
+      for (const f of page.frames()) {
+        frameUrls.push(f.url().slice(0, 120));
+        if (/__ftc_preview\/index\.html/.test(f.url())) {
+          try { frameText = await f.evaluate(() => document.body ? document.body.innerText : ''); } catch (e) {}
+        }
+      }
+      if (frameText.indexOf(MARK) >= 0) break;
+      await page.waitForTimeout(1000);
+    }
+    check('预览 iframe 渲染出容器页面（非空白）', frameText.indexOf(MARK) >= 0,
+      'text=' + frameText.slice(0, 80) + ' frames=' + JSON.stringify(frameUrls));
+
+    check('无页面致命错误', errors.length === 0, JSON.stringify(errors.slice(0, 3)));
+  } finally {
+    clearTimeout(hardTimer);
+    await browser.close();
+  }
+  console.log(`\n总计: ${pass} PASS, ${fail} FAIL`);
+  process.exit(fail ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(1); });

@@ -272,6 +272,7 @@ const bridgeTags = `<!-- FTC_GALLERY_BRIDGE_BEGIN -->
 <script src="/workspace-save.js"></script>
 <script src="/open-folder-fix.js"></script>
 <script src="/workspace-sync.js"></script>
+<script src="/preview-bridge.js"></script>
 <script src="/webcontainer-terminal.js"></script>
 <script src="/webcontainer-bridge.js"></script>
 <script>
@@ -410,7 +411,7 @@ const shellFiles = walk(WEB, WEB).filter(f => !f.startsWith('vscode/'));
 const extFiles = existsSync(join(WEB, 'extensions')) ? walk(join(WEB, 'extensions'), WEB) : [];
 const vscodeFiles = walk(VSCODE, WEB);
 // 盐值变更会强制生成新缓存版本，用于 SW 逻辑升级后让浏览器更新
-const SW_SALT = 'v51-preview-connect-popup';
+const SW_SALT = 'v53-preview-coep-isolation';
 // 产物清单也参与版本：VS Code 产物更新（含长文件名修复）后必须让浏览器换缓存，
 // 否则离线用户会一直用旧缓存里文件名被截断的资源。
 const version = createHash('sha256')
@@ -506,6 +507,7 @@ const PRECACHE = [
   './workspace-bookmarks.js',
   './open-folder-fix.js',
   './workspace-sync.js',
+  './preview-bridge.js',
   './webcontainer-bridge.js',
   './webcontainer-terminal.js',
   './vscode/node_modules/@xterm/xterm/lib/xterm.mjs',
@@ -538,6 +540,8 @@ const USER_EXT_CACHE = 'ftc-user-ext-v1';
 // WebContainer 运行时（stackblitz / staticblitz）独立缓存，跨 SW 版本保留
 const WC_RUNTIME_CACHE = 'ftc-wc-runtime-v2';
 const USER_EXT_PREFIX = '/__ftc_ext__/';
+// 容器内 dev server 的本地同源预览：由宿主页面通过 stdio 代理提供响应
+const PREVIEW_PREFIX = '/__ftc_preview';
 const PRECACHE = ${JSON.stringify(PRECACHE, null, 2)};
 
 // 插件市场故障转移链：按顺序尝试，前一个失败就用下一个
@@ -627,6 +631,54 @@ self.addEventListener('fetch', event => {
   }
 
   if (req.method !== 'GET') return;
+
+  // 容器内 dev server 的本地同源预览。
+  // 预览域 *.webcontainer-api.io 自带 COOP:same-origin，跨源 connect 弹窗的
+  // opener 会被 Chromium 切断，预览 SW 连不上 runtime。这里把请求转给 workbench
+  // 页面，由 preview-bridge.js 通过容器内 stdio 代理取回响应。页面落在本地同源，
+  // 不需要任何跨域握手，也不受 COOP 影响。
+  if (url.pathname.indexOf(PREVIEW_PREFIX) === 0) {
+    event.respondWith(new Promise((resolve) => {
+      const ch = new MessageChannel();
+      let settled = false;
+      const finish = (r) => { if (!settled) { settled = true; resolve(r); } };
+      const timer = setTimeout(() => finish(new Response('preview bridge timeout', { status: 504 })), 25000);
+      ch.port1.onmessage = (ev) => {
+        clearTimeout(timer);
+        const d = ev.data || {};
+        let bytes = new Uint8Array(0);
+        try {
+          const bin = atob(d.body || '');
+          bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+        } catch (e) {}
+        const h = new Headers(d.headers || {});
+        ['content-encoding', 'transfer-encoding', 'content-length', 'connection',
+          'content-security-policy', 'x-frame-options'].forEach(k => h.delete(k));
+        // 顶层 workbench 是 COEP:credentialless / COOP:same-origin 的跨源隔离页面。
+        // 之前直接透传 dev server 响应头（没有 COEP），Chromium 会拒绝把它作为
+        // 嵌套文档加载，导航落到 chrome-error://chromewebdata/ 并报
+        // ERR_BLOCKED_BY_RESPONSE。这里强制补齐隔离头，保持浏览上下文组一致。
+        h.set('Cross-Origin-Embedder-Policy', 'credentialless');
+        h.set('Cross-Origin-Opener-Policy', 'same-origin');
+        h.set('Cross-Origin-Resource-Policy', 'same-origin');
+        finish(new Response(bytes, { status: d.status || 200, headers: h }));
+      };
+      self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+        const target = list.find(c => c.url && c.url.indexOf('/vscode/') >= 0) || list[0];
+        if (!target) {
+          clearTimeout(timer);
+          finish(new Response('no workbench client', { status: 503 }));
+          return;
+        }
+        const path = url.pathname.slice(PREVIEW_PREFIX.length) + url.search;
+        target.postMessage({ type: 'ftc-preview-fetch', path: path || '/' }, [ch.port2]);
+      }).catch(() => {
+        clearTimeout(timer);
+        finish(new Response('client lookup failed', { status: 503 }));
+      });
+    }));
+    return;
+  }
 
   // webview iframe 文档（Markdown 预览等）：query 里带 id / parentId / mountId，
   // 每次打开都不同。下面的导航兜底会把 /vscode/index.html 塞进 iframe，
