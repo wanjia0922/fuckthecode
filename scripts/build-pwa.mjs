@@ -21,7 +21,7 @@ function walk(dir, base = dir, out = []) {
     const p = join(dir, name);
     const st = statSync(p);
     if (st.isDirectory()) walk(p, base, out);
-    else out.push(relative(base, p).replace(/\\/g, '/'));
+    else if (!name.endsWith('.ftc-original')) out.push(relative(base, p).replace(/\\/g, '/'));
   }
   return out;
 }
@@ -355,6 +355,53 @@ if (existsSync(webviewSwPath)) {
   }
 }
 
+// 3c. Simple Browser 的 iframe 必须带 credentialless，并且允许弹窗。
+// WebContainer 的 no-server 页在未自动连上时，会弹 /webcontainer/connect/<version>
+// 把 preview SW 接到 runtime；sandbox 缺 allow-popups 时弹窗被浏览器直接拦掉，
+// 页面就永远停在 "Unable to connect"。
+// 扩展产物来自 install-web，可能随时被覆盖，所以每次构建都从备份重打补丁。
+const SIMPLE_BROWSER_JS = join(VSCODE, 'extensions/simple-browser/media/index.js');
+if (existsSync(SIMPLE_BROWSER_JS)) {
+  const originalPath = SIMPLE_BROWSER_JS + '.ftc-original';
+  if (!existsSync(originalPath)) copyFileSync(SIMPLE_BROWSER_JS, originalPath);
+  let js = readFileSync(originalPath, 'utf8');
+  const needle = 'a=document.querySelector("iframe"),';
+  const patched = 'a=document.querySelector("iframe");/* FTC_CREDENTIALLESS_IFRAME */a?.setAttribute("credentialless","");var __ftcSb=a?.getAttribute("sandbox");if(__ftcSb&&__ftcSb.indexOf("allow-popups")<0)a?.setAttribute("sandbox",__ftcSb+" allow-popups");var ';
+  if (js.indexOf('FTC_CREDENTIALLESS_IFRAME') < 0 && js.indexOf(needle) >= 0) {
+    js = js.replace(needle, patched);
+    writeFileSync(SIMPLE_BROWSER_JS, js, 'utf8');
+    console.log('[build] 已给 Simple Browser 预览 iframe 加 credentialless + allow-popups');
+  }
+}
+
+// 3d. Simple Browser 外层 webview 的 sandbox 也必须允许弹窗。
+// 预览 iframe 自己加了 allow-popups 还不够：sandbox 是整条祖先链取交集，
+// 外层 webview / active-frame 没有 allow-popups 时，no-server 页的
+// "Connect to Project" 弹窗仍会被 Chromium 拦掉，预览永远连不上。
+function patchAllowPopups(file, replacements, label) {
+  if (!existsSync(file)) return;
+  const originalPath = file + '.ftc-original';
+  if (!existsSync(originalPath)) copyFileSync(file, originalPath);
+  let js = readFileSync(originalPath, 'utf8');
+  let patched = js;
+  for (const [needle, replacement] of replacements) {
+    if (patched.includes(needle)) patched = patched.replace(needle, replacement);
+  }
+  if (patched !== js) {
+    writeFileSync(file, patched, 'utf8');
+    console.log('[build] 已给 ' + label + ' 加 allow-popups');
+  }
+}
+
+patchAllowPopups(join(VSCODE, 'out/vs/workbench/workbench.web.main.internal.js'), [
+  ['i.sandbox.add("allow-scripts","allow-same-origin","allow-forms","allow-pointer-lock","allow-downloads")',
+   'i.sandbox.add("allow-scripts","allow-same-origin","allow-forms","allow-pointer-lock","allow-downloads","allow-popups","allow-popups-to-escape-sandbox")']
+], 'webview iframe');
+patchAllowPopups(join(VSCODE, 'out/vs/workbench/contrib/webview/browser/pre/index.html'), [
+  ["const sandboxRules = new Set(['allow-same-origin', 'allow-pointer-lock']);",
+   "const sandboxRules = new Set(['allow-same-origin', 'allow-pointer-lock', 'allow-popups', 'allow-popups-to-escape-sandbox']);"]
+], 'webview active frame');
+
 // 4. 复制配置
 copyFileSync(join(ROOT, 'config.json'), join(WEB, 'config.json'));
 
@@ -363,7 +410,7 @@ const shellFiles = walk(WEB, WEB).filter(f => !f.startsWith('vscode/'));
 const extFiles = existsSync(join(WEB, 'extensions')) ? walk(join(WEB, 'extensions'), WEB) : [];
 const vscodeFiles = walk(VSCODE, WEB);
 // 盐值变更会强制生成新缓存版本，用于 SW 逻辑升级后让浏览器更新
-const SW_SALT = 'v49-current-workspace-autosync';
+const SW_SALT = 'v51-preview-connect-popup';
 // 产物清单也参与版本：VS Code 产物更新（含长文件名修复）后必须让浏览器换缓存，
 // 否则离线用户会一直用旧缓存里文件名被截断的资源。
 const version = createHash('sha256')

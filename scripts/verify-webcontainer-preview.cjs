@@ -26,6 +26,37 @@ async function openWorkbench(browser) {
   }
 
   try {
+    // 代理层回归：connect 握手链路的资源必须可用、响应头对齐官方。
+    // 版本号从 /headless 配置里动态取，WebContainer 升级后断言不会失效。
+    let ver = '9d3f0376';
+    try {
+      const hl = await fetch(ORIGIN + '/headless?coep=credentialless&version=1.6.4',
+        { signal: AbortSignal.timeout(20000) }).then(r => r.text());
+      const m = hl.match(/"version":"([0-9a-f]{8})"/);
+      if (m) ver = m[1];
+    } catch (e) {}
+
+    const cRes = await fetch(ORIGIN + '/webcontainer/connect/' + ver,
+      { signal: AbortSignal.timeout(20000) });
+    const cHtml = await cRes.text();
+    check('connect 页可代理且不带隔离头',
+      cRes.ok && !cRes.headers.get('cross-origin-opener-policy') &&
+      !cRes.headers.get('cross-origin-embedder-policy') && /Connect Preview/.test(cHtml),
+      'HTTP ' + cRes.status + ' coop=' + cRes.headers.get('cross-origin-opener-policy'));
+
+    const rRes = await fetch(ORIGIN + '/.localservice@relay.' + ver + '.html',
+      { signal: AbortSignal.timeout(20000) });
+    const rText = await rRes.text();
+    check('relay 页返回有效 HTML（非 403 AccessDenied）',
+      rRes.ok && /<!doctype html>/i.test(rText) && !/AccessDenied/.test(rText),
+      'HTTP ' + rRes.status + ' len=' + rText.length);
+
+    const sRes = await fetch(ORIGIN + '/.localservice@preview.shared_worker.' + ver + '.js',
+      { signal: AbortSignal.timeout(20000) });
+    check('PreviewRelay SharedWorker 脚本可用',
+      sRes.ok && /javascript/i.test(sRes.headers.get('content-type') || ''),
+      'HTTP ' + sRes.status);
+
     let session = await openWorkbench(browser);
     let page = session.page;
     page.on('pageerror', e => errors.push(e.message.slice(0, 200)));
