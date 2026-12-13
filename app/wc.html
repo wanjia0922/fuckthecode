@@ -264,7 +264,6 @@ if (!existsSync("hello.wasm")) {
         // HTTP server 场景：挂预览链接
         if ($('preset').value === 'server') {
           wc.on('server-ready', (port, url) => {
-            log('\n✓ 预览服务就绪: ' + url + '\n');
             const a = document.createElement('a');
             a.href = url; a.target = '_blank'; a.textContent = '打开预览 ↗';
             a.style.cssText = 'display:block;margin-top:8px';

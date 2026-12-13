@@ -85,11 +85,14 @@ const MARK = 'FT_PREVIEW_RENDER_OK';
     // 容器内起一个 HTTP server：首页带标记，另有一个 JS 子资源验证路径转发。
     await page.evaluate(async (mark) => {
       const inst = await window.FTCTerminal.ensureRuntime();
+      await inst.fs.writeFile('preview-content.txt', mark);
       await inst.fs.writeFile('preview-server.js', [
         "import http from 'node:http';",
+        "import fs from 'node:fs';",
         'http.createServer((req,res)=>{',
         "  if(req.url.indexOf('/probe.js')===0){res.setHeader('content-type','application/javascript');res.end('window.__ftc_probe=1;');return;}",
-        "  res.setHeader('content-type','text/html');res.end('<h1>" + mark + "</h1><script src=\\\"/probe.js\\\"></script>');",
+        "  let text='" + mark + "'; try{ text=fs.readFileSync('preview-content.txt','utf8'); }catch(e){}",
+        "  res.setHeader('content-type','text/html');res.end('<h1>'+text+'</h1><script src=\\\"/probe.js\\\"></script>');",
         "}).listen(5199,'0.0.0.0');",
         'setInterval(()=>{},1000);'
       ].join('\n'));
@@ -171,6 +174,36 @@ const MARK = 'FT_PREVIEW_RENDER_OK';
     }
     check('Simple Browser 预览标签渲染容器页面并加载子资源', frameText.indexOf(MARK) >= 0 && probeLoaded,
       'text=' + frameText.slice(0, 80) + ' probe=' + probeLoaded + ' previewFrame=' + previewFrameUrl);
+
+    // 工作区文件变化同步进容器后，预览页要自动刷新（Vite 的 HMR websocket
+    // 走不通 stdio 代理，这里用 Reload Webviews 重新取一次页面）。
+    const frameUrlBefore = previewFrameUrl;
+    const refresh = await page.evaluate(async () => {
+      const inst = await window.FTCTerminal.ensureRuntime();
+      await inst.fs.writeFile('preview-content.txt', 'FT_PREVIEW_RELOADED');
+      const before = window.FTCTerminal.previewRefreshCount;
+      await window.FTCTerminal.refreshPreview();
+      return { before, after: window.FTCTerminal.previewRefreshCount };
+    });
+    let reloaded = false;
+    for (let i = 0; i < 20; i++) {
+      for (const f of page.frames()) {
+        if (f.url().indexOf('/__ftc_preview/') < 0) continue;
+        try {
+          const txt = await f.evaluate(() => document.body ? document.body.innerText : '');
+          if (txt.indexOf('FT_PREVIEW_RELOADED') >= 0) { reloaded = true; break; }
+        } catch (e) {}
+      }
+      if (reloaded) break;
+      await page.waitForTimeout(1000);
+    }
+    const frameAfter = page.frames().find(f => f.url().indexOf('/__ftc_preview/') >= 0);
+    const frameUrlAfter = frameAfter ? frameAfter.url() : '';
+    check('文件变化后预览页自动刷新', reloaded && refresh.after > refresh.before,
+      JSON.stringify({ ...refresh, reloaded }));
+    check('刷新不重新导航、避免整页白屏', !!frameUrlAfter &&
+      frameUrlAfter.slice(0, 140) === frameUrlBefore.slice(0, 140),
+      JSON.stringify({ before: frameUrlBefore, after: frameUrlAfter.slice(0, 140) }));
 
     check('无页面致命错误', errors.length === 0, JSON.stringify(errors.slice(0, 3)));
   } finally {

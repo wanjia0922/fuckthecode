@@ -196,13 +196,10 @@
     serverHook = true;
     // 终端里直接敲 npm run dev 也要有预览入口，不能依赖 bridge 的 run() 被调用过。
     instance.on('server-ready', function (port, url) { setServerHint(url, port); });
-    // 文档里的 port 事件：服务端口开/关都要能看到，close 时同步清掉预览角标。
+    // 文档里的 port 事件只用来在服务关闭时清掉内部预览地址；不往终端打印日志。
     if (!portHook) {
       portHook = true;
       instance.on('port', function (port, type, url) {
-        if (!term) return;
-        // url 是官方 *.webcontainer-api.io 随机地址，只在内部用，不打印。
-        writeln('\x1b[2m[port] ' + port + ' ' + type + '\x1b[0m');
         if (type === 'close') clearServerHint();
       });
     }
@@ -616,10 +613,22 @@
     applyCompletions(names, prefix, dir, tokenStart + dir.length);
   }
 
+  // 只允许一个 dev server：再起一个会端口冲突，后启的实例根本访问不到。
+  async function stopAttachedServer() {
+    var proc = attachedProcess || runningProcesses[runningProcesses.length - 1];
+    if (!proc) return;
+    try { proc.kill(); } catch (e) {}
+    try { await Promise.race([proc.exit, wait(1200)]); } catch (e) {}
+    var i = runningProcesses.indexOf(proc);
+    if (i >= 0) runningProcesses.splice(i, 1);
+    releaseAttachedProcess(proc, false);
+  }
+
   // 长驻服务（vite dev server 等）：启动进程、接好输出流就返回，
   // 不 await exit（否则命令行永久卡住、超时还会把 server 杀掉）。
   async function runProcessDetached(cmd, args) {
     if (!wc) throw new Error('运行时未就绪');
+    await stopAttachedServer();
     var proc = await wc.spawn(cmd, args, {
       terminal: { cols: 100, rows: 30 },
       cwd: cwd || '/'
@@ -971,9 +980,8 @@
         if (s) { lastSelectionText = s; lastSelectionAt = Date.now(); }
       });
     }
-    // 不写大标题：会跟 VS Code 原生 Terminal 标签栏重叠。
-    writeln('\x1b[2mWebContainer · Node.js in browser Terminal\x1b[0m');
-    writeln('输入 \x1b[1;33mhelp\x1b[0m 查看命令。试试：\x1b[1;33mnpm install chalk\x1b[0m 然后 \x1b[1;33mnode index.js\x1b[0m');
+    // 欢迎语只保留一行，不再叠第二行 help 提示：会跟 VS Code 原生 Terminal 标签栏重叠。
+    writeln('==== Node.js in browser Terminal ====');
     prompt();
     // xterm 自带隐藏 textarea 接收键盘；聚焦它让用户输入直接落到终端行编辑。
     setTimeout(function () { try { term.focus(); } catch (e) {} }, 60);
@@ -1027,6 +1035,8 @@
   var serverHintUrl = '';
   var serverHintPort = 0;
   var previewOpenPromise = null;
+  var previewRefreshTimer = null;
+  var previewRefreshCount = 0;
   var lastAutoPreviewUrl = '';
   var autoSyncNoticeCount = 0;
 
@@ -1116,6 +1126,14 @@
     }).then(function (c) {
       return c.executeCommand('simpleBrowser.show', url);
     }).then(function () {
+      // splitEditorRight 会把当前编辑器（例如 main.js）也复制一份到右侧组。
+      // 预览组只保留预览页，关掉被顺带复制过来的编辑器标签。
+      return wait(150).then(function () {
+        return getCommands().then(function (c) {
+          return c.executeCommand('workbench.action.closeOtherEditors');
+        });
+      }).catch(function () {});
+    }).then(function () {
       setTimeout(function () {
         labelPreviewTab();
         setTimeout(labelPreviewTab, 600);
@@ -1157,6 +1175,65 @@
     serverHintUrl = '';
     serverHintPort = 0;
     lastAutoPreviewUrl = '';
+  }
+
+  // 找到 Simple Browser 里真正承载预览的 iframe（webview 里还嵌了一层）。
+  function findPreviewFrame() {
+    var frames = document.querySelectorAll('iframe');
+    for (var i = 0; i < frames.length; i++) {
+      try {
+        var doc = frames[i].contentDocument;
+        if (!doc) continue;
+        var p = doc.location && doc.location.pathname || '';
+        if (p.indexOf('/__ftc_preview') >= 0) return frames[i];
+        var inner = doc.querySelector('iframe');
+        if (inner && inner.contentDocument) {
+          var ip = inner.contentDocument.location && inner.contentDocument.location.pathname || '';
+          if (ip.indexOf('/__ftc_preview') >= 0) return inner;
+        }
+      } catch (e) { /* 跨源或已卸载 */ }
+    }
+    return null;
+  }
+
+  function reloadWebviewsFallback() {
+    return getCommands().then(function (c) {
+      return c.executeCommand('workbench.action.webview.reloadWebviewAction');
+    }).then(function () { setTimeout(labelPreviewTab, 200); return true; })
+      .catch(function () { return false; });
+  }
+
+  // 工作区文件变化同步进容器后，Vite 会更新，但预览页是 stdio 代理出来的静态
+  // 快照，没有 HMR websocket。整页 reload 会白屏一下；这里先取回新 HTML，
+  // 直接写进预览 iframe 的文档，避免重新导航造成的空白闪烁。
+  function refreshPreview() {
+    if (!document.querySelector('.tab[data-ftc-preview]')) return Promise.resolve(false);
+    previewRefreshCount++;
+    var frame = findPreviewFrame();
+    if (!frame || !frame.contentDocument) return reloadWebviewsFallback();
+    var url;
+    try {
+      var loc = frame.contentWindow.location;
+      url = loc.pathname + loc.search;
+    } catch (e) { return reloadWebviewsFallback(); }
+    if (url.indexOf('/__ftc_preview') < 0) return reloadWebviewsFallback();
+    return fetch(url, { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) throw new Error('preview fetch ' + r.status);
+      return r.text();
+    }).then(function (html) {
+      var doc = frame.contentDocument;
+      doc.open();
+      doc.write(html);
+      doc.close();
+      return true;
+    }).catch(function () { return reloadWebviewsFallback(); });
+  }
+  function schedulePreviewRefresh() {
+    if (previewRefreshTimer) clearTimeout(previewRefreshTimer);
+    previewRefreshTimer = setTimeout(function () {
+      previewRefreshTimer = null;
+      refreshPreview();
+    }, 150);
   }
 
   function focusTerminal() {
@@ -1252,6 +1329,9 @@
       clearServerHint: clearServerHint,
       // 给回归用：直接触发终端链接相同的预览流程。
       openPreview: openPreview,
+      refreshPreview: refreshPreview,
+      schedulePreviewRefresh: schedulePreviewRefresh,
+      get previewRefreshCount() { return previewRefreshCount; },
       previewTargetFor: function (value) { return resolvePreviewUrl(value); },
       get previewUrl() { return serverHintUrl; },
       get autoSyncNoticeCount() { return autoSyncNoticeCount; },

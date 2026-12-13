@@ -31,6 +31,14 @@ const cacheToken = (html.match(/TOKEN\s*=\s*'([^']+)'/) || [])[1] || '';
     await page.evaluate(() => window.FTCTerminal.open());
     await page.waitForFunction(() => window.FTCTerminal.ready, null, { timeout: 180000 });
 
+    const banner = await page.evaluate(() =>
+      [...document.querySelectorAll('#ftc-wc-terminal .xterm-rows > div')]
+        .map(r => r.textContent || '').join('\n'));
+    check('欢迎语只显示 ==== Node.js in browser Terminal ====',
+      banner.indexOf('==== Node.js in browser Terminal ====') >= 0 &&
+      banner.indexOf('WebContainer ·') < 0 && banner.indexOf('输入') < 0,
+      JSON.stringify(banner.slice(0, 120)));
+
     const result = await page.evaluate(async () => {
       const t = window.FTCTerminal;
       const inst = await t.ensureRuntime();

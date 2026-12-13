@@ -51,8 +51,14 @@ async function makeParentAndChild(page) {
     }
     await put(parent, 'notes.md', '# parent');
     await put(child, 'package.json', JSON.stringify({
-      name: 'child', type: 'module', scripts: { dev: 'vite' }
+      name: 'child', type: 'module', scripts: { dev: 'node dev-server.js' }
     }));
+    // 长驻 dev server 不依赖外部依赖安装，用来验证重复点运行不会起第二个实例。
+    await put(child, 'dev-server.js', [
+      "import http from 'node:http';",
+      "http.createServer((q,r)=>r.end('child dev server')).listen(5173,'0.0.0.0');",
+      'setInterval(()=>{},1000);'
+    ].join('\n'));
     await put(child, 'index.html', '<html></html>');
     // addRootFolder 会触发 workbench 重载，picker 必须每次重载后重新打补丁。
     window.showDirectoryPicker = async () => parent;
@@ -219,6 +225,29 @@ async function makeParentAndChild(page) {
     check('子项目识别为 vite 开发服务',
       !!nested && nested.plan && nested.plan.kind === 'server' &&
       nested.plan.label === 'npm run dev', JSON.stringify(nested && nested.plan));
+    // 多次点运行按钮不能起第二个 vite（端口冲突后后启的实例无法访问）。
+    await nestedPage.evaluate(() => window.FTCWebContainer.run());
+    let devStart = null;
+    try {
+      await nestedPage.waitForFunction(() => window.FTCWebContainer.devServerRunning === true,
+        null, { timeout: 180000 });
+    } catch (e) {
+      devStart = await nestedPage.evaluate(() => ({
+        running: window.FTCWebContainer.devServerRunning,
+        exit: window.__ftcWcLastExit,
+        err: window.__ftcWcLastError,
+        out: (window.__ftcWcLastOutput || '').slice(-300)
+      }));
+    }
+    await nestedPage.evaluate(() => window.FTCWebContainer.run());
+    const devState = await nestedPage.evaluate(() => ({
+      running: window.FTCWebContainer.devServerRunning,
+      exit: window.__ftcWcLastExit,
+      err: window.__ftcWcLastError,
+      out: (window.__ftcWcLastOutput || '').slice(-300)
+    }));
+    check('重复点运行只保留一个 dev server', !devStart && devState.running === true && devState.exit === 0,
+      JSON.stringify(devStart || devState));
     await nestedCtx.close();
 
     check('无页面致命错误', errors.length === 0, JSON.stringify(errors.slice(0, 2)));

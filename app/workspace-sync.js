@@ -460,6 +460,11 @@
         treeCache = info;
         autoSyncedInfo = info;
         lastSync = Date.now();
+        // 文件确实变了才刷新预览，避免 1.5s 定时扫描反复重载页面。
+        if (count > 0) {
+          var t = window.FTCTerminal;
+          if (t && t.schedulePreviewRefresh) t.schedulePreviewRefresh();
+        }
         return count;
       });
     });

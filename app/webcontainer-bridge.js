@@ -25,6 +25,7 @@
   var wc = null;
   var bootPromise = null;
   var currentProcess = null;
+  var devServerProcess = null; // 全局唯一的 dev server，重复点运行不再起第二个
   var serverHook = false;
   var commandsPromise = null;
 
@@ -254,9 +255,8 @@
     if (!serverHook) {
       serverHook = true;
       wc.on('server-ready', function (port, url) {
-        // 官方 url 带随机容器 ID 且跨域，终端只显示本地友好地址，内部仍保留真实 url。
-        log('\n✓ HTTP 服务就绪（端口 ' + port + '）：http://localhost:' + port + '/\n');
-        // vite 会清屏重绘终端，上面那行日志会被擦掉；固定 badge 持久展示地址。
+        // 不往终端写"服务就绪"提示：vite 自己会清屏重绘并打印 Local/Network 地址，
+        // 额外的日志是无用输出。只把地址记到内部并自动打开预览标签。
         var t = termApi();
         if (t && t.setServerHint) t.setServerHint(url, port);
       });
@@ -351,6 +351,12 @@
 
   async function run() {
     showTerminal();
+    // 多次点运行按钮只会复用同一个 dev server：再 spawn 一个 vite 会端口冲突，
+    // 后续实例根本访问不到。文件变化由实时同步 + 预览刷新接管，不需要重启。
+    if (devServerProcess) {
+      window.__ftcWcLastExit = 0;
+      return;
+    }
     try {
       // 先扫工作区（只读 IDB，不依赖 WC）。保留 readActiveCode 在前，让
       // showTerminal 的 open() 先完成 iframe 握手，避免 boot 竞争卡死。
@@ -382,6 +388,7 @@
           // 和终端 runProcessDetached 保持一致：带 terminal 选项才有 TTY，
           // vite 才会实时输出 banner / Local URL，否则输出停在 "> vite"。
           currentProcess = await wcInst.spawn(plan.command, plan.args, { terminal: { cols: 100, rows: 30 } });
+          devServerProcess = currentProcess;
           // 让 dev server 占住终端：期间不落提示符、键盘输入不进命令行。
           var termForServer = termApi();
           if (termForServer && termForServer.attachServerProcess)
@@ -394,8 +401,10 @@
               else if (termApi()) termApi().write(raw);
             }
           }));
-          currentProcess.exit.then(function (code) {
+          var devProc = currentProcess;
+          devProc.exit.then(function (code) {
             window.__ftcWcLastExit = code;
+            if (devServerProcess === devProc) devServerProcess = null;
             var t = termApi();
             if (t && t.clearServerHint) t.clearServerHint();
           });
@@ -462,6 +471,7 @@
   function stop() {
     try { if (currentProcess) currentProcess.kill(); } catch (e) { /* 已退出 */ }
     currentProcess = null;
+    devServerProcess = null;
     if (wc) {
       try { wc.teardown(); } catch (e) { /* 已卸载 */ }
       wc = null;
@@ -491,7 +501,11 @@
         run();
       }
     }, true);
-    window.FTCWebContainer = { run: run, stop: stop, status: function () { return wc ? 'ready' : 'stopped'; } };
+    window.FTCWebContainer = {
+      run: run, stop: stop,
+      status: function () { return wc ? 'ready' : 'stopped'; },
+      get devServerRunning() { return !!devServerProcess; }
+    };
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);

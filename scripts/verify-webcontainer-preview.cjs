@@ -95,6 +95,13 @@ async function openWorkbench(browser) {
     check('点击 localhost 链接打开预览标签', clicked.tabs.some(t => /预览 Vite/.test(t)),
       JSON.stringify({ before, after: clicked.tabs }));
     check('预览在右侧编辑器组打开', clicked.groups >= 2 && clicked.previewTab, JSON.stringify(clicked));
+    const groupTabs = await page.evaluate(() =>
+      [...document.querySelectorAll('.editor-group-container')]
+        .map(g => [...g.querySelectorAll('.tab .label-name')].map(x => x.textContent.trim())));
+    const previewGroup = groupTabs.find(g => g.some(t => /预览 Vite/.test(t))) || [];
+    check('右侧预览组只保留预览标签',
+      previewGroup.length > 0 && previewGroup.every(t => /预览 Vite/.test(t)),
+      JSON.stringify(groupTabs));
     await session.ctx.close();
 
     // server-ready 必须自动打开预览，并把 localhost 映射成真实 WebContainer URL。
@@ -152,6 +159,9 @@ async function openWorkbench(browser) {
       !!containerId && visible.indexOf(containerId) < 0 && visible.indexOf('webcontainer-api.io') < 0 &&
       !exposed.badgeExists,
       JSON.stringify({ id: containerId, badge: exposed.badge, badgeExists: exposed.badgeExists }));
+    check('终端不添加无用的服务就绪/端口日志',
+      visible.indexOf('服务就绪') < 0 && visible.indexOf('[port]') < 0,
+      JSON.stringify({ terminal: exposed.terminal.slice(0, 160) }));
     check('Network 地址映射到本地预览桥',
       exposed.networkTarget.indexOf('/__ftc_preview/') >= 0, exposed.networkTarget);
     check('服务运行期间终端不再接收输入',
