@@ -186,11 +186,32 @@
   }
 
   var serverHook = false;
+  var portHook = false;
+  var previewHook = false;
   function attachServerHook(instance) {
     if (serverHook) return;
     serverHook = true;
     // 终端里直接敲 npm run dev 也要有预览入口，不能依赖 bridge 的 run() 被调用过。
     instance.on('server-ready', function (port, url) { setServerHint(url, port); });
+    // 文档里的 port 事件：服务端口开/关都要能看到，close 时同步清掉预览角标。
+    if (!portHook) {
+      portHook = true;
+      instance.on('port', function (port, type, url) {
+        if (!term) return;
+        writeln('\x1b[2m[port] ' + port + ' ' + type + (url ? ' ' + url : '') + '\x1b[0m');
+        if (type === 'close') clearServerHint();
+      });
+    }
+    // boot 时开了 forwardPreviewErrors：预览页里的 console.error / 未捕获异常
+    // 会转发到这里，不必再等用户截图才知道页面为什么白屏。
+    if (!previewHook) {
+      previewHook = true;
+      instance.on('preview-message', function (msg) {
+        if (!term || !msg) return;
+        var text = msg.message || (msg.args && msg.args.join(' ')) || msg.type || 'preview error';
+        writeln('\x1b[33m[preview:' + (msg.port || '?') + '] ' + String(text).slice(0, 500) + '\x1b[0m');
+      });
+    }
   }
 
   function boot() {
@@ -198,7 +219,9 @@
     if (bootPromise) return bootPromise;
     globalThis.WEBCONTAINER_API_IFRAME_URL = location.origin;
     bootPromise = import('/vendor/webcontainer/dist/index.js')
-      .then(function (m) { return m.WebContainer.boot({ coep: 'credentialless' }); })
+      .then(function (m) {
+        return m.WebContainer.boot({ coep: 'credentialless', forwardPreviewErrors: true });
+      })
       .then(function (instance) {
         wc = instance;
         attachServerHook(instance);
@@ -209,6 +232,8 @@
           ? sync.autoSyncTo(wc).catch(function () { return null; })
           : Promise.resolve(null);
         return auto.then(function (info) {
+          // 编辑器保存后由 workspace-sync 差量写入容器，点击运行时不必再全量扫描。
+          if (sync && typeof sync.startLiveSync === 'function') sync.startLiveSync(wc);
           // boot 的 autoSyncTo 可能在 start() 的定时检查里已经完成，本次返回 null。
           // 用 autoSynced 判定，静态示例代码绝不能覆盖真实工作区 package.json。
           if (sync && ((info && sync.hasPackageJson && sync.hasPackageJson(info)) ||
@@ -567,6 +592,92 @@
     ]);
   }
 
+  // 这些命令直接走官方 FileSystemAPI，不再靠假 shell：
+  // https://webcontainers.io/api 文档中的 mkdir/readdir/readFile/writeFile/
+  // rename/rm/watch 都在这里接上，help 列出的每条都能真跑。
+  var fsWatchers = [];
+  function fsPath(value) {
+    var p = String(value || '.').trim();
+    if (p === '~' || p === '/' || p === '.') return '/';
+    return p.replace(/^~/, '').replace(/^\/+/, '');
+  }
+  async function ensureParentDirs(inst, path) {
+    var parts = fsPath(path).split('/').filter(Boolean);
+    parts.pop();
+    var cur = '';
+    for (var i = 0; i < parts.length; i++) {
+      cur += '/' + parts[i];
+      try { await inst.fs.mkdir(cur); } catch (e) { /* 已存在 */ }
+    }
+  }
+  async function fsCommand(inst, cmd, args) {
+    var fs = inst.fs;
+    if (cmd === 'ls') {
+      var names = await fs.readdir(fsPath(args[0] || '.'), { encoding: 'utf8' });
+      writeln(names.length ? names.join('   ') : '(空目录)');
+      return true;
+    }
+    if (cmd === 'cat') {
+      if (!args.length) { writeln('\x1b[31m用法：cat <file>\x1b[0m'); return true; }
+      writeln(await fs.readFile(fsPath(args[0]), 'utf8'));
+      return true;
+    }
+    if (cmd === 'mkdir') {
+      if (!args.length) { writeln('\x1b[31m用法：mkdir <dir>\x1b[0m'); return true; }
+      await fs.mkdir(fsPath(args[0]), { recursive: true });
+      return true;
+    }
+    if (cmd === 'touch') {
+      if (!args.length) { writeln('\x1b[31m用法：touch <file>\x1b[0m'); return true; }
+      var target = fsPath(args[0]);
+      await ensureParentDirs(inst, target);
+      try { await fs.readFile(target); } catch (e) { await fs.writeFile(target, ''); }
+      return true;
+    }
+    if (cmd === 'write') {
+      if (args.length < 2) { writeln('\x1b[31m用法：write <file> <text>\x1b[0m'); return true; }
+      var file = fsPath(args[0]);
+      await ensureParentDirs(inst, file);
+      await fs.writeFile(file, args.slice(1).join(' '));
+      return true;
+    }
+    if (cmd === 'mv') {
+      if (args.length < 2) { writeln('\x1b[31m用法：mv <from> <to>\x1b[0m'); return true; }
+      var to = fsPath(args[1]);
+      await ensureParentDirs(inst, to);
+      await fs.rename(fsPath(args[0]), to);
+      return true;
+    }
+    if (cmd === 'rm') {
+      var recursive = args.some(function (a) { return /^-[rf]+$/.test(a); });
+      var path = fsPath(args.filter(function (a) { return !/^-[rf]+$/.test(a); })[0]);
+      if (!path || path === '/') { writeln('\x1b[31m用法：rm [-r] <path>\x1b[0m'); return true; }
+      await fs.rm(path, { recursive: recursive });
+      return true;
+    }
+    if (cmd === 'watch') {
+      var path = fsPath(args[0] || '.');
+      var watcher = fs.watch(path, { recursive: true }, function (event, filename) {
+        writeln('\x1b[2m[watch] ' + event + ' ' + (filename || '') + '\x1b[0m');
+      });
+      fsWatchers.push({ path: path, watcher: watcher });
+      writeln('已监听 ' + path + '（Ctrl+C 停止进程，watch 本身无需停止）');
+      return true;
+    }
+    if (cmd === 'unwatch') {
+      var path = fsPath(args[0] || '.');
+      var kept = [];
+      fsWatchers.forEach(function (w) {
+        if (w.path !== path) { kept.push(w); return; }
+        try { w.watcher.close(); } catch (e) {}
+      });
+      fsWatchers = kept;
+      writeln('已停止监听 ' + path);
+      return true;
+    }
+    return false;
+  }
+
   async function execute(raw) {
     var line = String(raw || '').trim();
     if (!line) { prompt(); return; }
@@ -575,9 +686,17 @@
     if (line === 'clear') { term.clear(); prompt(); return; }
     if (line === 'help') {
       writeln('可用命令：');
-      writeln('  ls                    列出文件');
+      writeln('  ls [dir]              列出目录');
       writeln('  cat <file>            查看文件');
+      writeln('  mkdir <dir>           创建目录（含父目录）');
+      writeln('  touch <file>          创建空文件');
+      writeln('  write <file> <text>   写入文本');
+      writeln('  mv <from> <to>        重命名/移动');
+      writeln('  rm [-r] <path>        删除文件或目录');
+      writeln('  watch [dir]           监听容器内文件变化');
+      writeln('  unwatch [dir]         停止监听');
       writeln('  pwd                   当前目录');
+      writeln('  ps                    查看长驻进程');
       writeln('  npm install <pkg>     安装依赖（例如 npm install chalk）');
       writeln('  npm run start         运行工作区入口（package.json / index.js）');
       writeln('  node <file>           运行 JS（例如 node index.js）');
@@ -612,6 +731,12 @@
     try {
       var inst = await boot();
       if (cmd === 'pwd') { writeln(inst.workdir || '/'); prompt(); return; }
+      if (cmd === 'ps') {
+        writeln(runningProcesses.length ? ('长驻进程：' + runningProcesses.length) : '没有长驻进程');
+        prompt();
+        return;
+      }
+      if (await fsCommand(inst, cmd, args)) { prompt(); return; }
       if (cmd === 'ftc-sync') {
         var sync = window.FTCWorkspaceSync;
         if (!sync) { writeln('\x1b[31m工作区同步模块未加载\x1b[0m'); prompt(); return; }
@@ -817,8 +942,12 @@
     var value = String(raw || '').trim();
     value = value.replace(/[),.;\]>]+$/, '');
     if (!/^https?:\/\//i.test(value)) return '';
-    // 本地同源预览（/__ftc_preview/*）不是用户本机的 localhost，别换成外部预览域。
-    if (value.indexOf(location.origin + '/__ftc_preview') === 0) return value;
+    // 本地同源预览（路径含 /__ftc_preview）不是用户本机的 localhost，
+    // 别换成外部 WebContainer 预览域。长路径在 webview scope 内，短路径兼容旧链路。
+    try {
+      var parsed = new URL(value);
+      if (parsed.origin === location.origin && parsed.pathname.indexOf('/__ftc_preview') >= 0) return value;
+    } catch (e) {}
     if (/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?/i.test(value) && serverHintUrl) {
       return serverHintUrl;
     }
@@ -978,6 +1107,19 @@
         redrawLine();
       }).catch(function () { /* 授权失效等错误由 ftc-sync / 运行按钮提示 */ });
     }, 1500);
+    // 保存后把编辑器内容差量写进容器。不 preventDefault：VS Code 必须先落盘，
+    // 400ms 后再扫目录句柄，读到的才是最新内容。
+    window.addEventListener('keydown', function (e) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key || '').toLowerCase() === 's') {
+        setTimeout(function () {
+          var sync = window.FTCWorkspaceSync;
+          if (!wc || !sync || typeof sync.syncChanged !== 'function') return;
+          sync.syncChanged(wc).catch(function (err) {
+            writeln('\x1b[33m实时同步失败：' + ((err && err.message) || err) + '\x1b[0m');
+          });
+        }, 400);
+      }
+    }, true);
     // 用户切换明暗主题时 CSS 变量会变，定期同步终端配色与字体。
     setInterval(syncTheme, 600);
     window.FTCTerminal = {
@@ -1005,6 +1147,7 @@
       clearSelection: function () { if (term && term.clearSelection) term.clearSelection(); },
       get selection() { return term && term.getSelection ? term.getSelection() : ''; },
       get instance() { return wc; },
+      get watchCount() { return fsWatchers.length; },
       get ready() { return !!term; },
       get cols() { return term ? term.cols : 0; },
       get busy() { return busy; },

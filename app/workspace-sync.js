@@ -394,10 +394,109 @@
     });
   }
 
+  // ---- 实时同步：编辑器保存后，只把变化的文件写进 WebContainer ----
+  function flattenTree(tree, prefix, out) {
+    out = out || Object.create(null);
+    prefix = prefix || '';
+    Object.keys(tree || {}).forEach(function (name) {
+      var node = tree[name];
+      var path = prefix ? prefix + '/' + name : name;
+      if (node && node.file) out[path] = node.file.contents;
+      else if (node && node.directory) flattenTree(node.directory, path, out);
+    });
+    return out;
+  }
+
+  function diffTrees(oldTree, newTree) {
+    var before = flattenTree(oldTree);
+    var after = flattenTree(newTree);
+    var changed = [];
+    Object.keys(after).forEach(function (path) {
+      if (!(path in before) || before[path] !== after[path]) changed.push({ path: path, contents: after[path] });
+    });
+    var removed = Object.keys(before).filter(function (path) { return !(path in after); });
+    return { changed: changed, removed: removed };
+  }
+
+  function ensureDir(fs, path) {
+    var parts = String(path || '').split('/').filter(Boolean);
+    parts.pop();
+    var cur = '';
+    return parts.reduce(function (chain, part) {
+      return chain.then(function () {
+        cur += '/' + part;
+        return fs.mkdir(cur, { recursive: true }).catch(function () {});
+      });
+    }, Promise.resolve());
+  }
+
+  function applyChanges(wc, diff) {
+    if (!wc || !wc.fs || !diff) return Promise.resolve(0);
+    var fs = wc.fs;
+    var jobs = diff.changed.map(function (item) {
+      return ensureDir(fs, item.path).then(function () {
+        return fs.writeFile(item.path, item.contents);
+      });
+    });
+    diff.removed.forEach(function (path) {
+      jobs.push(fs.rm(path).catch(function () {}));
+    });
+    return Promise.all(jobs).then(function () { return diff.changed.length + diff.removed.length; });
+  }
+
+  function writeFileTo(wc, path, contents) {
+    if (!wc || !wc.fs) return Promise.reject(new Error('运行时未就绪'));
+    return ensureDir(wc.fs, path).then(function () {
+      return wc.fs.writeFile(path, contents);
+    });
+  }
+
+  function syncChanged(wc) {
+    if (!wc || !wc.fs) return Promise.resolve(0);
+    var previous = treeCache && treeCache.tree;
+    return scan().then(function (info) {
+      if (!info) return 0;
+      return applyChanges(wc, diffTrees(previous, info.tree)).then(function (count) {
+        treeCache = info;
+        autoSyncedInfo = info;
+        lastSync = Date.now();
+        return count;
+      });
+    });
+  }
+
+  var liveTimer = null;
+  var liveSyncing = false;
+  var liveLastError = '';
+  function startLiveSync(wc, intervalMs) {
+    if (!wc || !wc.fs || liveTimer) return;
+    var ms = Number(intervalMs) || 1500;
+    liveTimer = setInterval(function () {
+      if (liveSyncing || !treeCache) return;
+      liveSyncing = true;
+      syncChanged(wc).then(function () {
+        liveLastError = '';
+      }).catch(function (e) {
+        liveLastError = String((e && e.message) || e);
+      }).then(function () { liveSyncing = false; });
+    }, ms);
+    if (liveTimer.unref) liveTimer.unref();
+  }
+  function stopLiveSync() {
+    if (liveTimer) clearInterval(liveTimer);
+    liveTimer = null;
+    liveSyncing = false;
+  }
+
   window.FTCWorkspaceSync = {
     scan: scan,
     syncTo: syncTo,
     autoSyncTo: autoSyncTo,
+    syncChanged: syncChanged,
+    writeFileTo: writeFileTo,
+    startLiveSync: startLiveSync,
+    stopLiveSync: stopLiveSync,
+    diffTrees: diffTrees,
     workspaceKey: workspaceKey,
     hasPackageJson: hasPackageJson,
     currentNames: currentWorkspaceNames,
@@ -407,6 +506,8 @@
     get autoTree() { return autoSyncedInfo; },
     get autoSynced() { return !!autoSyncedInfo && hasPackageJson(autoSyncedInfo); },
     get lastSync() { return lastSync; },
-    get fileCount() { return treeCache ? treeCache.files : 0; }
+    get fileCount() { return treeCache ? treeCache.files : 0; },
+    get liveSyncing() { return !!liveTimer; },
+    get liveLastError() { return liveLastError; }
   };
 })();

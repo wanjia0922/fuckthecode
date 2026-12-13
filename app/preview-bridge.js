@@ -16,7 +16,10 @@
 (function () {
   'use strict';
 
-  var BASE = '/__ftc_preview';
+  // Simple Browser 的内层 iframe 由 webview 的嵌套 SW（scope 在
+  // /vscode/out/.../webview/pre/ 下）控制。预览 URL 必须落在这个 scope 内，
+  // 否则 iframe 导航既不经过根 SW 也不经过嵌套 SW，直接打静态服务器 404。
+  var BASE = '/vscode/out/vs/workbench/contrib/webview/browser/pre/__ftc_preview';
   // 相对 workdir 写入：绝对路径 '/.ftc-*' 在 WebContainer 的 fs 里写完后
   // node 解析不到（实测 MODULE_NOT_FOUND），相对文件名最稳。
   var BRIDGE_FILE = 'ftc-preview-bridge.mjs';
@@ -29,6 +32,15 @@
     "const port = Number(process.argv[2] || 5173);",
     "const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });",
     "function send(o){ process.stdout.write(JSON.stringify(o) + '\\n'); }",
+    // Vite/HTML 里全是 /src/main.js、/@vite/client 这类根绝对路径。页面落在
+    // /__ftc_preview/index.html 后，这些路径会打到宿主静态服务器并 404，
+    // 必须改写到桥接前缀，由 SW 再还原成容器内的真实路径。
+    "function rewriteAbsolute(text){",
+    "  return text",
+    "    .replace(/([\"'`])\\/(?!\\/)(?!__ftc_preview\\/)/g, '$1" + BASE + "/')",
+    "    .replace(/url\\(\\/(?!\\/)(?!__ftc_preview\\/)/g, 'url(" + BASE + "/')",
+    "    .replace(/(src|href)=(\\/)(?!\\/)(?!__ftc_preview\\/)/g, '$1=" + BASE + "/');",
+    "}",
     "rl.on('line', (line) => {",
     "  let q; try { q = JSON.parse(line); } catch (e) { return; }",
     "  const h = Object.assign({}, q.headers || {});",
@@ -45,7 +57,12 @@
     "      }",
     "      delete hs['content-length']; delete hs['transfer-encoding'];",
     "      delete hs['connection']; delete hs['content-encoding'];",
-    "      send({ r: 1, id: q.id, status: res.statusCode || 200, headers: hs, body: Buffer.concat(chunks).toString('base64') });",
+    "      let body = Buffer.concat(chunks);",
+    "      const ct0 = String(hs['content-type'] || '');",
+    "      if (/html|javascript|css|json|svg/i.test(ct0)) {",
+    "        body = Buffer.from(rewriteAbsolute(body.toString('utf8')), 'utf8');",
+    "      }",
+    "      send({ r: 1, id: q.id, status: res.statusCode || 200, headers: hs, body: body.toString('base64') });",
     "    });",
     "  });",
     "  r.on('error', (e) => send({ r: 1, id: q.id, status: 502, headers: { 'content-type': 'text/plain' }, body: Buffer.from('upstream: ' + e.message).toString('base64') }));",
@@ -184,6 +201,30 @@
       });
     });
   }
+
+  // Simple Browser 的内层 iframe 被 webview 嵌套 SW 接管，根 SW 收不到它的
+  // 预览请求。webview shell 把 MessagePort 转发到顶层，这里与 SW 路径共用
+  // 同一个 stdio 代理，返回格式保持一致。
+  window.addEventListener('message', function (ev) {
+    var d = ev.data;
+    if (!d || d.type !== 'ftc-preview-relay' || !ev.ports || !ev.ports[0]) return;
+    if (ev.origin !== location.origin) return;
+    var reply = ev.ports[0];
+    fetchViaBridge(d.path || '/').then(function (msg) {
+      reply.postMessage({
+        status: msg.status || 200,
+        headers: msg.headers || {},
+        body: msg.body || ''
+      });
+    }).catch(function (e) {
+      var text = 'preview bridge: ' + (e && e.message || e);
+      reply.postMessage({
+        status: 502,
+        headers: { 'content-type': 'text/plain; charset=utf-8' },
+        body: btoa(text)
+      });
+    });
+  });
 
   window.FTCPreviewBridge = {
     start: start,

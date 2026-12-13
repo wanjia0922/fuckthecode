@@ -165,6 +165,32 @@ async function makeParentAndChild(page) {
     const r2 = await page.evaluate(() => window.__ftcWcLastOutput || '');
     check('编辑后重新同步生效', /SYNC_VERSION_TWO/.test(r2), r2.slice(-140));
 
+    // 实时同步：不点运行，直接把编辑器保存后的文件差量写进容器。
+    const liveEnabled = await page.evaluate(() =>
+      !!(window.FTCWorkspaceSync && window.FTCWorkspaceSync.liveSyncing));
+    check('实时差量同步已启用', liveEnabled, String(liveEnabled));
+    const live = await page.evaluate(async () => {
+      const db = await new Promise(res => {
+        const q = indexedDB.open('vscode-web-db', 3);
+        q.onsuccess = () => res(q.result);
+      });
+      const proj = await new Promise(res => {
+        const tx = db.transaction('vscode-filehandles-store', 'readonly');
+        const q = tx.objectStore('vscode-filehandles-store').get('/SYNC_E2E_PROJECT');
+        q.onsuccess = () => res(q.result);
+      });
+      const h = await proj.getFileHandle('index.js');
+      const w = await h.createWritable();
+      await w.write('console.log("SYNC_LIVE_OK");');
+      await w.close();
+      const count = await window.FTCWorkspaceSync.syncChanged(window.FTCTerminal.instance);
+      const raw = await window.FTCTerminal.instance.fs.readFile('index.js', 'utf8');
+      return { count: count, text: String(raw) };
+    });
+    check('保存后差量写入容器无需重新运行',
+      live.count > 0 && live.text.indexOf('SYNC_LIVE_OK') >= 0,
+      JSON.stringify(live));
+
     // 多句柄场景：父目录 + 子项目都在 IDB/当前工作区里，必须把子项目铺到容器根，
     // 不能把父目录连同子目录一起挂进去（否则 package.json 不在根）。
     // 用全新 context，避免上面单项目用例的句柄留在同一个工作区里干扰断言。

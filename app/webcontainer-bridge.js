@@ -286,7 +286,9 @@
     globalThis.WEBCONTAINER_API_IFRAME_URL = location.origin;
     log('正在启动 WebContainer（首次需从同源代理拉取 Node 运行时，可能十几秒）…\n');
     bootPromise = import('/vendor/webcontainer/dist/index.js')
-      .then(function (m) { return m.WebContainer.boot({ coep: 'credentialless' }); })
+      .then(function (m) {
+        return m.WebContainer.boot({ coep: 'credentialless', forwardPreviewErrors: true });
+      })
       .then(function (instance) {
         attach(instance);
         log('✓ 运行时就绪：' + (wc.workdir || '/') + '\n');

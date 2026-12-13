@@ -347,6 +347,38 @@ if (existsSync(webviewSwPath)) {
       '      try { return await fetch(e.request); } catch (err) { return Response.error(); }',
       '    })());',
       '  });',
+      // Simple Browser 的内层 iframe 由这个嵌套 SW 控制，根 SW 收不到它的
+      // /__ftc_preview/* 请求。把请求转给 webview shell，再由 shell 通过
+      // window.parent 交给顶层 workbench 的 preview-bridge，避免落到静态服务器 404。
+      '  sw.addEventListener("fetch", function (e) {',
+      '    var u = new URL(e.request.url);',
+      '    var previewAt = u.pathname.indexOf("/__ftc_preview");',
+      '    if (e.request.method !== "GET" || previewAt < 0) return;',
+      '    e.respondWith(new Promise(function (resolve) {',
+      '      var ch = new MessageChannel();',
+      '      var timer = setTimeout(function () { resolve(new Response("preview bridge timeout", { status: 504 })); }, 25000);',
+      '      ch.port1.onmessage = function (ev) {',
+      '        clearTimeout(timer);',
+      '        var d = ev.data || {};',
+      '        var bytes = new Uint8Array(0);',
+      '        try { bytes = Uint8Array.from(atob(d.body || ""), function (c) { return c.charCodeAt(0); }); } catch (err) {}',
+      '        var h = new Headers(d.headers || {});',
+      '        ["content-encoding", "transfer-encoding", "content-length", "connection",',
+      '          "content-security-policy", "x-frame-options"].forEach(function (k) { h.delete(k); });',
+      '        h.set("Cross-Origin-Embedder-Policy", "credentialless");',
+      '        h.set("Cross-Origin-Opener-Policy", "same-origin");',
+      '        h.set("Cross-Origin-Resource-Policy", "same-origin");',
+      '        h.set("X-FTC-Preview-Nested", "1");',
+      '        resolve(new Response(bytes, { status: d.status || 200, headers: h }));',
+      '      };',
+      '      self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(function (list) {',
+      '        var target = list.find(function (c) { return c.url && c.url.indexOf("/webview/browser/pre/index.html") >= 0; }) || list[0];',
+      '        if (!target) { clearTimeout(timer); resolve(new Response("no webview client", { status: 503 })); return; }',
+      '        var path = u.pathname.slice(previewAt + "/__ftc_preview".length) + u.search;',
+      '        target.postMessage({ type: "ftc-preview-fetch", path: path }, [ch.port2]);',
+      '      }).catch(function () { clearTimeout(timer); resolve(new Response("webview client lookup failed", { status: 503 })); });',
+      '    }));',
+      '  });',
       '})();',
       '// FTC_WEBVIEW_OFFLINE_END',
       ''
@@ -367,8 +399,10 @@ if (existsSync(SIMPLE_BROWSER_JS)) {
   if (!existsSync(originalPath)) copyFileSync(SIMPLE_BROWSER_JS, originalPath);
   let js = readFileSync(originalPath, 'utf8');
   const needle = 'a=document.querySelector("iframe"),';
-  const patched = 'a=document.querySelector("iframe");/* FTC_CREDENTIALLESS_IFRAME */a?.setAttribute("credentialless","");var __ftcSb=a?.getAttribute("sandbox");if(__ftcSb&&__ftcSb.indexOf("allow-popups")<0)a?.setAttribute("sandbox",__ftcSb+" allow-popups");var ';
-  if (js.indexOf('FTC_CREDENTIALLESS_IFRAME') < 0 && js.indexOf(needle) >= 0) {
+  // credentialless / sandbox 都会让 Chromium 不为 iframe 文档启用根 SW；
+  // 本地同源预览依赖 SW 拦截 /__ftc_preview，必须两者都去掉。
+  const patched = 'a=document.querySelector("iframe");/* FTC_CREDENTIALLESS_IFRAME_V2 */a?.removeAttribute("credentialless");a?.removeAttribute("sandbox");var ';
+  if (js.indexOf('FTC_CREDENTIALLESS_IFRAME_V2') < 0 && js.indexOf(needle) >= 0) {
     js = js.replace(needle, patched);
     writeFileSync(SIMPLE_BROWSER_JS, js, 'utf8');
     console.log('[build] 已给 Simple Browser 预览 iframe 加 credentialless + allow-popups');
@@ -398,10 +432,61 @@ patchAllowPopups(join(VSCODE, 'out/vs/workbench/workbench.web.main.internal.js')
   ['i.sandbox.add("allow-scripts","allow-same-origin","allow-forms","allow-pointer-lock","allow-downloads")',
    'i.sandbox.add("allow-scripts","allow-same-origin","allow-forms","allow-pointer-lock","allow-downloads","allow-popups","allow-popups-to-escape-sandbox")']
 ], 'webview iframe');
-patchAllowPopups(join(VSCODE, 'out/vs/workbench/contrib/webview/browser/pre/index.html'), [
+const webviewIndexHtml = join(VSCODE, 'out/vs/workbench/contrib/webview/browser/pre/index.html');
+patchAllowPopups(webviewIndexHtml, [
   ["const sandboxRules = new Set(['allow-same-origin', 'allow-pointer-lock']);",
-   "const sandboxRules = new Set(['allow-same-origin', 'allow-pointer-lock', 'allow-popups', 'allow-popups-to-escape-sandbox']);"]
+   "const sandboxRules = new Set(['allow-same-origin', 'allow-pointer-lock', 'allow-popups', 'allow-popups-to-escape-sandbox']);"],
+  // 嵌套 SW 只控制 webview 这一层，拿不到顶层 workbench 客户端；预览请求先转给
+  // shell，再由 shell 把 MessagePort 交给父页面里的 preview-bridge。
+  ["perfMark('scriptStart');",
+   "perfMark('scriptStart');\n" +
+   "\t\tfunction __ftcRelayPreview(d, port) {\n" +
+   "\t\t  if (!d || d.type !== 'ftc-preview-fetch' || !port) return;\n" +
+   "\t\t  try { window.parent.postMessage({ type: 'ftc-preview-relay', path: d.path }, location.origin, [port]); } catch (err) {}\n" +
+   "\t\t}\n" +
+   "\t\twindow.addEventListener('message', function (ev) { __ftcRelayPreview(ev.data, ev.ports && ev.ports[0]); });\n" +
+   "\t\tnavigator.serviceWorker.addEventListener('message', function (ev) { __ftcRelayPreview(ev.data, ev.ports && ev.ports[0]); });"]
 ], 'webview active frame');
+
+// 这个 HTML 的 CSP 用 sha256 锁定唯一的内联 module 脚本。上面改了脚本内容
+// 却不更新 hash，浏览器会整段拒绝执行 —— webview shell 空白、Simple Browser
+// 连 URL 输入框都渲染不出来，预览页自然一片黑。每次改完都必须重算。
+function refreshWebviewCspHash(file) {
+  if (!existsSync(file)) return;
+  let html = readFileSync(file, 'utf8');
+  const m = html.match(/(<script async type="module">)([\s\S]*?)(<\/script>)/);
+  if (!m) return;
+  const hash = createHash('sha256').update(m[2]).digest('base64');
+  const next = html.replace(/sha256-[^'\s]+/, 'sha256-' + hash);
+  if (next !== html) {
+    writeFileSync(file, next, 'utf8');
+    console.log('[build] 已更新 webview CSP 内联脚本哈希');
+  }
+}
+refreshWebviewCspHash(webviewIndexHtml);
+
+// 嵌套 SW 的 clients.matchAll 可能只会给到内层 fake.html，而不是外层 shell。
+// fake.html 没有 CSP，补一段无副作用的中继：收到预览请求就继续交给父窗口。
+const webviewFakeHtml = join(VSCODE, 'out/vs/workbench/contrib/webview/browser/pre/fake.html');
+if (existsSync(webviewFakeHtml)) {
+  const fakeBackup = webviewFakeHtml + '.ftc-original';
+  if (!existsSync(fakeBackup)) copyFileSync(webviewFakeHtml, fakeBackup);
+  let fake = readFileSync(fakeBackup, 'utf8');
+  if (fake.indexOf('FTC_PREVIEW_RELAY') < 0) {
+    fake = fake.replace('</body>', [
+      '<script>// FTC_PREVIEW_RELAY',
+      "window.addEventListener('message', function (ev) {",
+      "  var d = ev.data;",
+      "  if (!d || d.type !== 'ftc-preview-fetch' || !ev.ports || !ev.ports[0]) return;",
+      "  try { window.parent.postMessage({ type: 'ftc-preview-fetch', path: d.path }, location.origin, [ev.ports[0]]); } catch (err) {}",
+      '});',
+      '</script>',
+      '</body>'
+    ].join('\n'));
+    writeFileSync(webviewFakeHtml, fake, 'utf8');
+    console.log('[build] 已给 webview fake.html 加预览请求中继');
+  }
+}
 
 // 4. 复制配置
 copyFileSync(join(ROOT, 'config.json'), join(WEB, 'config.json'));
@@ -411,7 +496,7 @@ const shellFiles = walk(WEB, WEB).filter(f => !f.startsWith('vscode/'));
 const extFiles = existsSync(join(WEB, 'extensions')) ? walk(join(WEB, 'extensions'), WEB) : [];
 const vscodeFiles = walk(VSCODE, WEB);
 // 盐值变更会强制生成新缓存版本，用于 SW 逻辑升级后让浏览器更新
-const SW_SALT = 'v53-preview-coep-isolation';
+const SW_SALT = 'v62-wc-api-live-sync';
 // 产物清单也参与版本：VS Code 产物更新（含长文件名修复）后必须让浏览器换缓存，
 // 否则离线用户会一直用旧缓存里文件名被截断的资源。
 const version = createHash('sha256')
@@ -541,7 +626,7 @@ const USER_EXT_CACHE = 'ftc-user-ext-v1';
 const WC_RUNTIME_CACHE = 'ftc-wc-runtime-v2';
 const USER_EXT_PREFIX = '/__ftc_ext__/';
 // 容器内 dev server 的本地同源预览：由宿主页面通过 stdio 代理提供响应
-const PREVIEW_PREFIX = '/__ftc_preview';
+const PREVIEW_MARK = '/__ftc_preview';
 const PRECACHE = ${JSON.stringify(PRECACHE, null, 2)};
 
 // 插件市场故障转移链：按顺序尝试，前一个失败就用下一个
@@ -637,7 +722,10 @@ self.addEventListener('fetch', event => {
   // opener 会被 Chromium 切断，预览 SW 连不上 runtime。这里把请求转给 workbench
   // 页面，由 preview-bridge.js 通过容器内 stdio 代理取回响应。页面落在本地同源，
   // 不需要任何跨域握手，也不受 COOP 影响。
-  if (url.pathname.indexOf(PREVIEW_PREFIX) === 0) {
+  // 兼容短路径和 webview scope 内的长路径；长路径才能让 Simple Browser 的
+  // 内层 iframe 被嵌套 SW 接管，短路径保留给顶层 fetch / 手动打开。
+  const previewAt = url.pathname.indexOf(PREVIEW_MARK);
+  if (previewAt >= 0) {
     event.respondWith(new Promise((resolve) => {
       const ch = new MessageChannel();
       let settled = false;
@@ -661,16 +749,19 @@ self.addEventListener('fetch', event => {
         h.set('Cross-Origin-Embedder-Policy', 'credentialless');
         h.set('Cross-Origin-Opener-Policy', 'same-origin');
         h.set('Cross-Origin-Resource-Policy', 'same-origin');
+        h.set('X-FTC-Preview-Root', '1');
         finish(new Response(bytes, { status: d.status || 200, headers: h }));
       };
       self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
-        const target = list.find(c => c.url && c.url.indexOf('/vscode/') >= 0) || list[0];
+        // 必须精确找顶层 workbench：webview shell 的 URL 也含 /vscode/，
+        // 误选它会导致消息发给没有 preview-bridge 的 iframe，请求 504。
+        const target = list.find(c => c.url && new URL(c.url).pathname.replace(/\\/$/, '') === new URL('./vscode/index.html', self.location.href).pathname.replace(/\\/$/, '')) || list[0];
         if (!target) {
           clearTimeout(timer);
           finish(new Response('no workbench client', { status: 503 }));
           return;
         }
-        const path = url.pathname.slice(PREVIEW_PREFIX.length) + url.search;
+        const path = url.pathname.slice(previewAt + PREVIEW_MARK.length) + url.search;
         target.postMessage({ type: 'ftc-preview-fetch', path: path || '/' }, [ch.port2]);
       }).catch(() => {
         clearTimeout(timer);

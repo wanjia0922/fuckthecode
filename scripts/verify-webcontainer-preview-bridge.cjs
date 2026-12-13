@@ -37,24 +37,15 @@ const MARK = 'FT_PREVIEW_RENDER_OK';
     if (/\[FTC preview bridge\]/.test(m.text())) console.log('BRIDGE_LOG', m.text().slice(0, 200));
   });
   page.on('response', r => {
-    if (r.url().indexOf('/__ftc_preview/') >= 0) console.log('PREVIEW_RES', r.status(), r.url().slice(0, 120));
+    if (r.url().indexOf('/__ftc_preview/') >= 0) {
+      console.log('PREVIEW_RES', r.status(), r.url().slice(0, 120));
+    }
   });
   page.on('requestfailed', r => {
     if (r.url().indexOf('/__ftc_preview/') >= 0) {
       console.log('PREVIEW_FAIL', r.failure() && r.failure().errorText, r.url().slice(0, 120));
     }
   });
-  page.on('request', r => {
-    if (r.url().indexOf('/__ftc_preview/') >= 0) {
-      console.log('PREVIEW_REQ', r.resourceType(), r.method(), r.url().slice(0, 120));
-    }
-  });
-  page.on('framenavigated', f => {
-    if (f.url().indexOf('/__ftc_preview/') >= 0 || f.url().indexOf('chrome-error') >= 0) {
-      console.log('FRAME_NAV', f.name(), f.url().slice(0, 120));
-    }
-  });
-
   try {
     await page.goto(ORIGIN + '/vscode/index.html', { waitUntil: 'domcontentloaded', timeout: 60000 });
     await page.waitForFunction(() => !!(window.FTCTerminal && window.FTCPreviewBridge));
@@ -98,7 +89,7 @@ const MARK = 'FT_PREVIEW_RENDER_OK';
         "import http from 'node:http';",
         'http.createServer((req,res)=>{',
         "  if(req.url.indexOf('/probe.js')===0){res.setHeader('content-type','application/javascript');res.end('window.__ftc_probe=1;');return;}",
-        "  res.setHeader('content-type','text/html');res.end('<h1>" + mark + "</h1>');",
+        "  res.setHeader('content-type','text/html');res.end('<h1>" + mark + "</h1><script src=\\\"/probe.js\\\"></script>');",
         "}).listen(5199,'0.0.0.0');",
         'setInterval(()=>{},1000);'
       ].join('\n'));
@@ -129,8 +120,9 @@ const MARK = 'FT_PREVIEW_RENDER_OK';
       htmlRes = out.html;
       jsRes = out.js;
     } catch (e) { /* check 下记录失败 */ }
-    check('本地同源路径返回容器内首页',
-      !!htmlRes && htmlRes.status === 200 && htmlRes.text.indexOf(MARK) >= 0,
+    check('本地同源路径返回容器内首页（根路径依赖已改写）',
+      !!htmlRes && htmlRes.status === 200 && htmlRes.text.indexOf(MARK) >= 0 &&
+      htmlRes.text.indexOf('/__ftc_preview/probe.js') >= 0,
       htmlRes && JSON.stringify({ status: htmlRes.status, ct: htmlRes.ct, headers: htmlRes.headers, text: htmlRes.text.slice(0, 120) }));
     check('子资源路径正确转发且 MIME 正确',
       !!jsRes && jsRes.status === 200 && /javascript/i.test(jsRes.ct) && /__ftc_probe/.test(jsRes.text),
@@ -141,29 +133,44 @@ const MARK = 'FT_PREVIEW_RENDER_OK';
       [...document.querySelectorAll('.tabs-container .tab .label-name')].map(x => x.textContent.trim()));
     check('预览标签已自动打开', tabs.some(t => /预览 Vite/.test(t)), JSON.stringify(tabs));
 
-    // 用真实 iframe 再验一次：页面能渲染出标记，不是空白。
-    await page.evaluate(() => {
-      const el = document.createElement('iframe');
-      el.id = 'ftc-bridge-probe';
-      el.style.cssText = 'position:fixed;left:0;top:0;width:600px;height:400px;z-index:99999;';
-      el.src = '/__ftc_preview/index.html';
-      document.body.appendChild(el);
-    });
-    let frameText = '', frameUrls = [];
-    for (let i = 0; i < 15; i++) {
+    // Simple Browser 的 webview 内层 iframe 受嵌套 SW / sandbox 限制，导航请求
+    // 可能完全绕过 SW。另开一个顶层浏览器标签验证根 SW 预览链路确实可用。
+    const topPreview = await ctx.newPage();
+    await topPreview.goto(ORIGIN + '/__ftc_preview/index.html', { waitUntil: 'domcontentloaded' });
+    const topText = await topPreview.evaluate(() => document.body ? document.body.innerText : '');
+    const topProbe = await topPreview.evaluate(() => !!window.__ftc_probe);
+    check('顶层浏览器标签渲染容器页面并加载子资源',
+      topText.indexOf(MARK) >= 0 && topProbe,
+      'text=' + topText.slice(0, 80) + ' probe=' + topProbe);
+    await topPreview.close();
+
+    // 必须验真正的 Simple Browser 预览标签，而不是临时塞进顶层页面的裸 iframe：
+    // iframe 上的 credentialless / sandbox 会让 SW 不接管导航，是之前漏测的真实链路。
+    let frameText = '', frameUrls = [], previewFrameUrl = '', probeLoaded = false;
+    for (let i = 0; i < 20; i++) {
       frameText = '';
       frameUrls = [];
+      probeLoaded = false;
       for (const f of page.frames()) {
-        frameUrls.push(f.url().slice(0, 120));
-        if (/__ftc_preview\/index\.html/.test(f.url())) {
-          try { frameText = await f.evaluate(() => document.body ? document.body.innerText : ''); } catch (e) {}
+        const u = f.url();
+        frameUrls.push(u.slice(0, 140));
+        if (u.indexOf('/__ftc_preview/') >= 0) {
+          previewFrameUrl = u.slice(0, 140);
+          try {
+            const r = await f.evaluate(() => ({
+              text: document.body ? document.body.innerText : '',
+              probe: !!window.__ftc_probe
+            }));
+            frameText = r.text;
+            probeLoaded = r.probe;
+          } catch (e) {}
         }
       }
-      if (frameText.indexOf(MARK) >= 0) break;
+      if (frameText.indexOf(MARK) >= 0 && probeLoaded) break;
       await page.waitForTimeout(1000);
     }
-    check('预览 iframe 渲染出容器页面（非空白）', frameText.indexOf(MARK) >= 0,
-      'text=' + frameText.slice(0, 80) + ' frames=' + JSON.stringify(frameUrls));
+    check('Simple Browser 预览标签渲染容器页面并加载子资源', frameText.indexOf(MARK) >= 0 && probeLoaded,
+      'text=' + frameText.slice(0, 80) + ' probe=' + probeLoaded + ' previewFrame=' + previewFrameUrl);
 
     check('无页面致命错误', errors.length === 0, JSON.stringify(errors.slice(0, 3)));
   } finally {
