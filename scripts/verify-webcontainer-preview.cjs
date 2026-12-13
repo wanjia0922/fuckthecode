@@ -129,6 +129,38 @@ async function openWorkbench(browser) {
     check('预览地址不是用户本机 localhost',
       !!auto && !/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):/i.test(auto.url),
       auto && auto.url);
+
+    const exposed = await page.evaluate(() => ({
+      terminal: [...document.querySelectorAll('#ftc-wc-terminal .xterm-rows > div')]
+        .map(r => r.textContent || '').join('\n'),
+      badge: (document.getElementById('ftc-server-hint') || {}).textContent || '',
+      badgeExists: !!document.getElementById('ftc-server-hint'),
+      serverAttached: window.FTCTerminal.serverAttached,
+      inputLine: window.FTCTerminal.inputLine,
+      networkTarget: window.FTCTerminal.previewTargetFor('http://192.168.1.104:5199/')
+    }));
+    // 预览标签建立后，Simple Browser 的 iframe 还要等桥接启动才会导航到本地路径。
+    exposed.frames = [];
+    for (let i = 0; i < 30; i++) {
+      exposed.frames = page.frames().map(f => f.url());
+      if (exposed.frames.some(u => u.indexOf('/__ftc_preview/') >= 0)) break;
+      await page.waitForTimeout(1000);
+    }
+    const containerId = auto ? (auto.url.match(/^https?:\/\/([^.]+)\./) || [])[1] || '' : '';
+    const visible = exposed.terminal + '\n' + exposed.badge;
+    check('终端不显示随机容器 ID，也没有右侧预览角标',
+      !!containerId && visible.indexOf(containerId) < 0 && visible.indexOf('webcontainer-api.io') < 0 &&
+      !exposed.badgeExists,
+      JSON.stringify({ id: containerId, badge: exposed.badge, badgeExists: exposed.badgeExists }));
+    check('Network 地址映射到本地预览桥',
+      exposed.networkTarget.indexOf('/__ftc_preview/') >= 0, exposed.networkTarget);
+    check('服务运行期间终端不再接收输入',
+      exposed.serverAttached === true && exposed.inputLine === '',
+      JSON.stringify({ attached: exposed.serverAttached, input: exposed.inputLine }));
+    check('预览实际加载本地同源路径',
+      exposed.frames.some(u => u.indexOf('/__ftc_preview/') >= 0) &&
+      !exposed.frames.some(u => u.indexOf('webcontainer-api.io') >= 0),
+      JSON.stringify(exposed.frames.slice(0, 4)));
     await session.ctx.close();
 
     check('无页面致命错误', errors.length === 0, JSON.stringify(errors.slice(0, 3)));

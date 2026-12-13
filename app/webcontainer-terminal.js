@@ -15,6 +15,8 @@
   var TERM_CONTAINER_ID = 'terminal';
   var wc = null;
   var bootPromise = null;
+  // 终端自己的当前目录，和容器 fs 的相对路径解析、spawn cwd、提示符共用一份状态。
+  var cwd = '';
   var term = null;
   var xtermModule = null;
   var lineBuf = '';
@@ -23,6 +25,7 @@
   var busy = false;
   var disposed = false;
   var runningProcesses = []; // 长驻服务进程（npm run dev 等），供 Ctrl+C 终止
+  var attachedProcess = null; // 当前占用终端的前台长驻进程；运行期间不接输入
 
   var PROJECT = {
     name: 'workspace',
@@ -198,7 +201,8 @@
       portHook = true;
       instance.on('port', function (port, type, url) {
         if (!term) return;
-        writeln('\x1b[2m[port] ' + port + ' ' + type + (url ? ' ' + url : '') + '\x1b[0m');
+        // url 是官方 *.webcontainer-api.io 随机地址，只在内部用，不打印。
+        writeln('\x1b[2m[port] ' + port + ' ' + type + '\x1b[0m');
         if (type === 'close') clearServerHint();
       });
     }
@@ -314,15 +318,37 @@
   }
 
   function promptText() {
-    return '\x1b[1;34mworkspace\x1b[0m \x1b[1;32m$\x1b[0m ';
+    return '\x1b[1;34m' + cwdName() + '\x1b[0m \x1b[1;32m$\x1b[0m ';
   }
 
   function prompt() {
-    if (!term) return;
+    if (!term || attachedProcess) return;
     if (!atLineStart) write('\r\n');
     write(promptText());
     inputLine = '';
     cursorPos = 0;
+  }
+
+  // dev server 像真实 shell 的前台进程一样占住终端：期间不落提示符、不收输入，
+  // Ctrl+C 才终止进程并归还命令行。进程自己退出时也自动归还。
+  function releaseAttachedProcess(proc, restorePrompt) {
+    if (!proc || attachedProcess !== proc) return;
+    attachedProcess = null;
+    inputLine = '';
+    cursorPos = 0;
+    clearServerHint();
+    // 前台命令由 execute() 统一落提示符；长驻服务退出时这里自己落。
+    if (restorePrompt !== false) prompt();
+    try { if (term) term.focus(); } catch (e) {}
+  }
+
+  function attachServerProcess(proc, restorePrompt) {
+    if (!proc) return;
+    attachedProcess = proc;
+    inputLine = '';
+    cursorPos = 0;
+    proc.exit.then(function () { releaseAttachedProcess(proc, restorePrompt); },
+      function () { releaseAttachedProcess(proc, restorePrompt); });
   }
 
   // ---- 原生行编辑：输入直接由 xterm 渲染在终端行上，带真实光标 ----
@@ -397,6 +423,17 @@
   function handleData(data) {
     if (!term) return;
     var s = String(data);
+    // dev server 正在前台运行：和真实终端一样，键盘输入不再落到命令行。
+    if (attachedProcess) {
+      if (s === '\u0003') {
+        if (copyRecentSelection()) return;
+        if (copySelection()) return;
+        write('^C\r\n');
+        try { attachedProcess.kill(); } catch (e) {}
+        // 进程 exit 回调会清掉 attachedProcess 并落新提示符。
+      }
+      return;
+    }
     // 命令执行中：只响应 Ctrl+C，其余丢弃（原生 shell 也是排队/忽略）。
     if (busy) {
       if (s === '\u0003') {
@@ -526,17 +563,48 @@
     return p;
   }
 
+  function applyCompletions(names, prefix, dir, start) {
+    if (!names.length) return;
+    if (names.length === 1) {
+      var one = names[0].name + (names[0].dir ? '/' : ' ');
+      inputLine = inputLine.slice(0, start) + dir + one + inputLine.slice(cursorPos);
+      cursorPos = start + dir.length + one.length;
+      redrawLine();
+      return;
+    }
+    // 多个匹配：补到最长公共前缀，并另起一行列出候选（bash 风格）
+    var cp = commonPrefix(names.map(function (n) { return n.name; }));
+    if (cp.length > prefix.length) {
+      inputLine = inputLine.slice(0, start) + dir + cp + inputLine.slice(cursorPos);
+      cursorPos = start + dir.length + cp.length;
+      redrawLine();
+    }
+    write('\r\n');
+    writeln(names.map(function (n) { return n.dir ? '\x1b[1;34m' + n.name + '/\x1b[0m' : n.name; }).join('   '));
+    redrawLine();
+  }
+
+  // Tab：第一个 token 补全命令，后面按当前 cwd 补全路径。
   async function tabComplete() {
     if (!wc || !term) return;
     var before = inputLine.slice(0, cursorPos);
     var m = /(^|\s)([^\s]*)$/.exec(before);
-    var token = m ? m[2] : '';
+    if (!m) return;
+    var token = m[2];
+    var tokenStart = cursorPos - token.length;
+    var isCommandToken = !m[1] && token.charAt(0) !== '/';
+    if (isCommandToken) {
+      var cmds = COMMANDS.filter(function (c) { return c.indexOf(token) === 0; })
+        .map(function (c) { return { name: c, dir: false }; });
+      applyCompletions(cmds, token, '', tokenStart);
+      return;
+    }
     var slash = token.lastIndexOf('/');
     var dir = slash >= 0 ? token.slice(0, slash + 1) : '';
     var prefix = slash >= 0 ? token.slice(slash + 1) : token;
     var entries;
     try {
-      entries = await wc.fs.readdir(dir || '.', { encoding: 'utf8', withFileTypes: true });
+      entries = await wc.fs.readdir(resolvePath(dir || '.'), { encoding: 'utf8', withFileTypes: true });
     } catch (e) { return; }
     var names = entries.map(function (e) { return typeof e === 'string' ? e : e.name; })
       .filter(function (n) { return n.indexOf(prefix) === 0; })
@@ -545,32 +613,19 @@
         var isDir = e && typeof e !== 'string' && e.isDirectory && e.isDirectory();
         return { name: n, dir: !!isDir };
       });
-    if (!names.length) return;
-    if (names.length === 1) {
-      var one = names[0].name + (names[0].dir ? '/' : ' ');
-      inputLine = inputLine.slice(0, cursorPos - prefix.length) + dir + one + inputLine.slice(cursorPos);
-      cursorPos = cursorPos - prefix.length + dir.length + one.length;
-      redrawLine();
-      return;
-    }
-    // 多个匹配：补到最长公共前缀，并另起一行列出候选（bash 风格）
-    var cp = commonPrefix(names.map(function (n) { return n.name; }));
-    if (cp.length > prefix.length) {
-      inputLine = inputLine.slice(0, cursorPos - prefix.length) + dir + cp + inputLine.slice(cursorPos);
-      cursorPos = cursorPos - prefix.length + dir.length + cp.length;
-      redrawLine();
-    }
-    write('\r\n');
-    writeln(names.map(function (n) { return n.dir ? '\x1b[1;34m' + n.name + '/\x1b[0m' : n.name; }).join('   '));
-    redrawLine();
+    applyCompletions(names, prefix, dir, tokenStart + dir.length);
   }
 
   // 长驻服务（vite dev server 等）：启动进程、接好输出流就返回，
   // 不 await exit（否则命令行永久卡住、超时还会把 server 杀掉）。
   async function runProcessDetached(cmd, args) {
     if (!wc) throw new Error('运行时未就绪');
-    var proc = await wc.spawn(cmd, args, { terminal: { cols: 100, rows: 30 } });
+    var proc = await wc.spawn(cmd, args, {
+      terminal: { cols: 100, rows: 30 },
+      cwd: cwd || '/'
+    });
     runningProcesses.push(proc);
+    attachServerProcess(proc);
     proc.output.pipeTo(new WritableStream({
       write: function (chunk) { write(chunk); }
     })).catch(function () { /* ignore */ });
@@ -582,24 +637,53 @@
   }
 
   async function runProcess(cmd, args, timeoutMs) {
-    var proc = await wc.spawn(cmd, args, { terminal: { cols: 100, rows: 30 } });
+    var proc = await wc.spawn(cmd, args, {
+      terminal: { cols: 100, rows: 30 },
+      cwd: cwd || '/'
+    });
+    // 前台进程同样占住终端：运行期间键盘输入不进命令行，退出后自动归还提示符。
+    runningProcesses.push(proc);
+    attachServerProcess(proc, false); // execute() 在 await 返回后统一落提示符
     proc.output.pipeTo(new WritableStream({
       write: function (chunk) { write(chunk); }
     })).catch(function () { /* ignore */ });
-    return Promise.race([
-      proc.exit,
-      new Promise(function (r) { setTimeout(function () { try { proc.kill(); } catch (e) {} r(-1); }, timeoutMs || 120000); })
-    ]);
+    try {
+      return await Promise.race([
+        proc.exit,
+        new Promise(function (r) { setTimeout(function () { try { proc.kill(); } catch (e) {} r(-1); }, timeoutMs || 120000); })
+      ]);
+    } finally {
+      var i = runningProcesses.indexOf(proc);
+      if (i >= 0) runningProcesses.splice(i, 1);
+    }
   }
 
   // 这些命令直接走官方 FileSystemAPI，不再靠假 shell：
   // https://webcontainers.io/api 文档中的 mkdir/readdir/readFile/writeFile/
   // rename/rm/watch 都在这里接上，help 列出的每条都能真跑。
   var fsWatchers = [];
-  function fsPath(value) {
-    var p = String(value || '.').trim();
-    if (p === '~' || p === '/' || p === '.') return '/';
-    return p.replace(/^~/, '').replace(/^\/+/, '');
+  var COMMANDS = ['cd', 'ls', 'cat', 'mkdir', 'touch', 'write', 'mv', 'rm',
+    'watch', 'unwatch', 'pwd', 'ps', 'npm', 'node', 'npx',
+    'ftc-sync', 'ftc-preview', 'clear', 'help'];
+  // 所有路径都从这里解析：绝对路径以 / 开头；其它相对当前 cwd。
+  function resolvePath(value) {
+    var p = String(value == null || value === '' ? '.' : value).trim();
+    if (p === '~') p = '/';
+    var parts = (p.charAt(0) === '/' ? p : (cwd ? cwd + '/' : '') + p).split('/');
+    var out = [];
+    for (var i = 0; i < parts.length; i++) {
+      var part = parts[i];
+      if (!part || part === '.') continue;
+      if (part === '..') { out.pop(); continue; }
+      out.push(part);
+    }
+    return out.join('/');
+  }
+  function fsPath(value) { return resolvePath(value); }
+  // 提示符显示完整容器路径，和 pwd 一致。只显示末级目录时，/src/t 和 /t
+  // 都会变成 t，多层级里看不出自己在哪。
+  function cwdName() {
+    return cwd ? '/' + cwd : '/';
   }
   async function ensureParentDirs(inst, path) {
     var parts = fsPath(path).split('/').filter(Boolean);
@@ -612,6 +696,17 @@
   }
   async function fsCommand(inst, cmd, args) {
     var fs = inst.fs;
+    if (cmd === 'cd') {
+      var next = fsPath(args[0] || '/');
+      try {
+        await fs.readdir(next || '.', { encoding: 'utf8' });
+      } catch (e) {
+        writeln('\x1b[31mcd: 没有那个目录：' + (args[0] || '/') + '\x1b[0m');
+        return true;
+      }
+      cwd = next;
+      return true;
+    }
     if (cmd === 'ls') {
       var names = await fs.readdir(fsPath(args[0] || '.'), { encoding: 'utf8' });
       writeln(names.length ? names.join('   ') : '(空目录)');
@@ -685,7 +780,8 @@
     historyIdx = history.length;
     if (line === 'clear') { term.clear(); prompt(); return; }
     if (line === 'help') {
-      writeln('可用命令：');
+      writeln('可用命令（Tab 补全命令与路径）：');
+      writeln('  cd [dir]              切换当前目录（支持 .. 和绝对路径）');
       writeln('  ls [dir]              列出目录');
       writeln('  cat <file>            查看文件');
       writeln('  mkdir <dir>           创建目录（含父目录）');
@@ -730,7 +826,7 @@
 
     try {
       var inst = await boot();
-      if (cmd === 'pwd') { writeln(inst.workdir || '/'); prompt(); return; }
+      if (cmd === 'pwd') { writeln('/' + cwd); prompt(); return; }
       if (cmd === 'ps') {
         writeln(runningProcesses.length ? ('长驻进程：' + runningProcesses.length) : '没有长驻进程');
         prompt();
@@ -861,7 +957,7 @@
                   start: { x: m.index + 1, y: y },
                   end: { x: m.index + url.length + 1, y: y }
                 },
-                activate: function () { openPreview(url); }
+                activate: function () { activateAddress(url); }
               });
             })(raw);
           }
@@ -926,18 +1022,40 @@
 
   var wasPanelVisible = false;
 
-  // dev server 就绪地址：vite 会用 \x1b[1;1H\x1b[0J 清屏重绘，写进 xterm 的
-  // "✓ HTTP 服务就绪" 那行会被擦掉，用户只看到指向本机的 localhost:5173。
-  // 用终端容器里的固定 badge 持久展示真正可访问的 webcontainer-api.io 地址。
-  var serverHint = null;
+  // dev server 就绪地址只做内部回退：展示和点击统一走终端输出的本地地址，
+  // 服务就绪后自动打开预览标签，不再往终端右上角塞角标。
   var serverHintUrl = '';
+  var serverHintPort = 0;
   var previewOpenPromise = null;
   var lastAutoPreviewUrl = '';
   var autoSyncNoticeCount = 0;
 
+  function portFromUrl(value) {
+    var m = /^https?:\/\/[^/:]+:(\d+)/i.exec(String(value || ''));
+    return m ? Number(m[1]) : 0;
+  }
+  // 预览一律走本地同源桥：官方 *.webcontainer-api.io 地址里的随机容器 ID
+  // 既不友好又依赖跨域预览，终端和地址栏都不再展示它。
+  function isPreviewAddress(value) {
+    if (/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?/i.test(value)) return true;
+    if (/^https?:\/\/[^/]*\.webcontainer-api\.io(?::\d+)?/i.test(value)) return true;
+    // Vite 还会打印 Network: http://192.168.x.x:5173/。它和 Local 同一个端口，
+    // 在容器里根本不可达，一起映射到本地预览桥。
+    if (serverHintPort > 0 && portFromUrl(value) === serverHintPort) return true;
+    return false;
+  }
+  function localBridgeUrl() {
+    var pb = window.FTCPreviewBridge;
+    return pb && pb.ready && pb.previewUrl ? pb.previewUrl() : '';
+  }
+  function friendlyAddress(url, port) {
+    var p = Number(port) || portFromUrl(url);
+    return p ? ('http://localhost:' + p + '/') : '';
+  }
+
   // 工作区 URL 用 VS Code 自带的 Simple Browser 打开，和 Markdown Preview 一样
-  // 是可切换的编辑器标签，而不是系统浏览器。localhost 是用户本机，必须换成
-  // WebContainer 的 server-ready 地址；splitEditorRight 保证它像预览页那样在右侧。
+  // 是可切换的编辑器标签，而不是系统浏览器。localhost 是用户本机，官方域是
+  // 跨域随机地址；两者都映射到本地预览桥。splitEditorRight 保证它像预览页那样在右侧。
   function resolvePreviewUrl(raw) {
     var value = String(raw || '').trim();
     value = value.replace(/[),.;\]>]+$/, '');
@@ -948,10 +1066,26 @@
       var parsed = new URL(value);
       if (parsed.origin === location.origin && parsed.pathname.indexOf('/__ftc_preview') >= 0) return value;
     } catch (e) {}
+    var bridgeUrl = localBridgeUrl();
+    if (bridgeUrl && isPreviewAddress(value)) return bridgeUrl;
     if (/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?/i.test(value) && serverHintUrl) {
       return serverHintUrl;
     }
     return value;
+  }
+
+  // 地址点击入口：本地桥没起来时先用 server-ready 的端口把它拉起来，
+  // 避免点到 localhost（用户本机）或官方随机域。
+  function activateAddress(rawUrl) {
+    var url = String(rawUrl || '');
+    var bridge = window.FTCPreviewBridge;
+    var port = Number(serverHintPort) || portFromUrl(url);
+    if (bridge && wc && port && isPreviewAddress(url) && !bridge.ready) {
+      return bridge.start(wc, port).then(function (ok) {
+        return openPreview(ok ? bridge.previewUrl() : resolvePreviewUrl(url));
+      }).catch(function () { return openPreview(resolvePreviewUrl(url)); });
+    }
+    return openPreview(url);
   }
 
   function labelPreviewTab() {
@@ -1012,48 +1146,16 @@
   }
 
   function setServerHint(url, port) {
-    // server-ready 可能在终端面板还没挂载时触发；地址必须无条件记下来，
-    // 否则用户点 Vite 的 localhost 链接时拿不到真实 WebContainer URL。
+    // server-ready 地址只做内部回退，不在终端右上角显示角标：
+    // 用户要的是服务一就绪就自动打开预览标签，地址本身可从终端里的 Local/Network 链接点开。
     serverHintUrl = String(url || '');
-    var host = document.getElementById(TERM_ID);
-    if (!host || !url) {
-      autoOpenPreview(url, port);
-      return;
-    }
-    if (!serverHint || !serverHint.isConnected) {
-      serverHint = document.createElement('div');
-      serverHint.id = 'ftc-server-hint';
-      serverHint.style.cssText = [
-        'position:absolute;right:12px;top:6px;z-index:6;max-width:62%;',
-        'padding:2px 8px;border-radius:3px;white-space:nowrap;',
-        'overflow:hidden;text-overflow:ellipsis;pointer-events:auto;',
-        'font:12px/18px var(--vscode-ui-font,"Segoe UI",sans-serif);',
-        'background:var(--vscode-badge-background,rgba(90,90,90,.75));',
-        'color:var(--vscode-badge-foreground,#fff);'
-      ].join('');
-      host.appendChild(serverHint);
-    }
-    serverHint.textContent = '';
-    var label = document.createElement('span');
-    label.textContent = '预览 ';
-    var a = document.createElement('a');
-    a.href = url;
-    a.title = '在编辑器中打开预览（Simple Browser）';
-    a.textContent = url;
-    a.addEventListener('click', function (ev) {
-      ev.preventDefault();
-      openPreview(url);
-    });
-    a.style.cssText = 'color:inherit;text-decoration:underline;';
-    serverHint.appendChild(label);
-    serverHint.appendChild(a);
-    // 和 Markdown Preview 一样：服务就绪就把页面打开成编辑器标签，不用先找角标。
+    serverHintPort = Number(port) || portFromUrl(serverHintUrl);
+    if (!url) return;
     autoOpenPreview(url, port);
   }
   function clearServerHint() {
-    if (serverHint && serverHint.parentNode) serverHint.parentNode.removeChild(serverHint);
-    serverHint = null;
     serverHintUrl = '';
+    serverHintPort = 0;
     lastAutoPreviewUrl = '';
   }
 
@@ -1129,6 +1231,13 @@
       // 程序输出分块写入，不强行补换行（避免把程序的多行输出拆行）。
       stream: write,
       shell: execute,
+      // 回归用：验证 Tab 补全命令与路径。
+      complete: function () { return tabComplete(); },
+      setLine: function (line, pos) {
+        inputLine = String(line || '');
+        cursorPos = pos == null ? inputLine.length : Math.max(0, Math.min(pos, inputLine.length));
+        redrawLine();
+      },
       // 运行按钮执行完程序后由桥接调用：落一个新提示符并把焦点交回终端。
       prompt: function () {
         prompt();
@@ -1137,9 +1246,13 @@
       // SDK 只允许单例；桥接模块复用这里已启动的实例，避免第二次 boot 永久 pending。
       ensureRuntime: function () { return boot(); },
       setServerHint: setServerHint,
+      // 运行按钮启动 dev server 时交给终端接管输入，行为与前台进程一致。
+      attachServerProcess: attachServerProcess,
+      get serverAttached() { return !!attachedProcess; },
       clearServerHint: clearServerHint,
       // 给回归用：直接触发终端链接相同的预览流程。
       openPreview: openPreview,
+      previewTargetFor: function (value) { return resolvePreviewUrl(value); },
       get previewUrl() { return serverHintUrl; },
       get autoSyncNoticeCount() { return autoSyncNoticeCount; },
       // 调试/回归用：验证 Ctrl+C 复制时能可靠建立选区。
@@ -1147,6 +1260,9 @@
       clearSelection: function () { if (term && term.clearSelection) term.clearSelection(); },
       get selection() { return term && term.getSelection ? term.getSelection() : ''; },
       get instance() { return wc; },
+      get cwd() { return cwd; },
+      get promptLabel() { return promptText().replace(/\u001b\[[0-9;]*m/g, ''); },
+      get commands() { return COMMANDS.slice(); },
       get watchCount() { return fsWatchers.length; },
       get ready() { return !!term; },
       get cols() { return term ? term.cols : 0; },

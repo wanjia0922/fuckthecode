@@ -254,10 +254,11 @@
     if (!serverHook) {
       serverHook = true;
       wc.on('server-ready', function (port, url) {
-        log('\n✓ HTTP 服务就绪（端口 ' + port + '）：' + url + '\n');
+        // 官方 url 带随机容器 ID 且跨域，终端只显示本地友好地址，内部仍保留真实 url。
+        log('\n✓ HTTP 服务就绪（端口 ' + port + '）：http://localhost:' + port + '/\n');
         // vite 会清屏重绘终端，上面那行日志会被擦掉；固定 badge 持久展示地址。
         var t = termApi();
-        if (t && t.setServerHint) t.setServerHint(url);
+        if (t && t.setServerHint) t.setServerHint(url, port);
       });
     }
     return wc;
@@ -381,6 +382,10 @@
           // 和终端 runProcessDetached 保持一致：带 terminal 选项才有 TTY，
           // vite 才会实时输出 banner / Local URL，否则输出停在 "> vite"。
           currentProcess = await wcInst.spawn(plan.command, plan.args, { terminal: { cols: 100, rows: 30 } });
+          // 让 dev server 占住终端：期间不落提示符、键盘输入不进命令行。
+          var termForServer = termApi();
+          if (termForServer && termForServer.attachServerProcess)
+            termForServer.attachServerProcess(currentProcess);
           currentProcess.output.pipeTo(new WritableStream({
             write: function (chunk) {
               var raw = String(chunk);

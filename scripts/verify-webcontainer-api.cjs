@@ -50,12 +50,36 @@ const cacheToken = (html.match(/TOKEN\s*=\s*'([^']+)'/) || [])[1] || '';
       await t.shell('rm -r api-test/nested');
       out.entries = (await inst.fs.readdir('api-test', { encoding: 'utf8' })).slice().sort();
 
-      await t.shell('watch api-test');
+      await t.shell('cd api-test');
+      out.cwd = t.cwd;
+      out.prompt = t.promptLabel;
+      out.pwd = await (async () => { await t.shell('pwd'); return t.cwd; })();
+
+      // Tab：第一个 token 补命令，后续 token 按当前 cwd 补路径。
+      t.setLine('mk');
+      await t.complete();
+      out.cmdComplete = t.inputLine;
+      t.setLine('cat mo');
+      await t.complete();
+      out.pathComplete = t.inputLine;
+
+      await t.shell('cd ..');
+      out.cwdBack = t.cwd;
+      await t.shell('cd api-test');
+
+      await t.shell('watch .');
       out.watchOn = t.watchCount;
-      await t.shell('unwatch api-test');
+      await t.shell('unwatch .');
       out.watchOff = t.watchCount;
 
-      out.pwd = inst.workdir;
+      // 多级目录：提示符必须显示完整容器路径，而不是末级目录名。
+      await t.shell('cd /');
+      await t.shell('mkdir src/t');
+      await t.shell('cd src/t');
+      out.multiPrompt = t.promptLabel;
+      out.multiCwd = t.cwd;
+      await t.shell('cd /');
+      await t.shell('rm -r src');
       return out;
     });
 
@@ -64,9 +88,18 @@ const cacheToken = (html.match(/TOKEN\s*=\s*'([^']+)'/) || [])[1] || '';
     check('touch 创建空文件', result.touch === '', JSON.stringify(result.touch));
     check('rm -r 删除目录', JSON.stringify(result.entries) === JSON.stringify(['empty.txt', 'moved.txt']),
       JSON.stringify(result.entries));
+    check('cd 切换目录并反馈到提示符', result.cwd === 'api-test' &&
+      result.prompt.indexOf('/api-test $') >= 0,
+      JSON.stringify({ cwd: result.cwd, prompt: result.prompt }));
+    check('cd .. 回到上级目录', result.cwdBack === '', JSON.stringify(result.cwdBack));
+    check('Tab 补全命令', result.cmdComplete === 'mkdir ', JSON.stringify(result.cmdComplete));
+    check('Tab 按当前目录补全路径', result.pathComplete === 'cat moved.txt ', JSON.stringify(result.pathComplete));
     check('watch / unwatch 管理监听器', result.watchOn >= 1 && result.watchOff === 0,
       result.watchOn + ' -> ' + result.watchOff);
-    check('workdir 可读', !!result.pwd, String(result.pwd));
+    check('pwd 跟随当前目录', result.pwd === 'api-test', String(result.pwd));
+    check('多级目录提示符显示完整路径 /src/t', result.multiCwd === 'src/t' &&
+      result.multiPrompt.indexOf('/src/t $') >= 0,
+      JSON.stringify({ cwd: result.multiCwd, prompt: result.multiPrompt }));
     check('无页面致命错误', errors.length === 0, JSON.stringify(errors.slice(0, 2)));
   } finally {
     await browser.close();
