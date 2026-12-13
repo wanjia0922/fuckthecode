@@ -121,6 +121,17 @@
         lastSync = Date.now();
         return treeCache;
       });
+    }).catch(function (e) {
+      // 目录句柄的授权可能已失效（刷新页面、清权限、换浏览器配置都会触发）。
+      // File System Access API 不允许在没有用户手势的上下文里重新授权，
+      // 所以这里只能明确提示用户重新 Open Folder，别把原始英文 DOMException 抛到终端。
+      var msg = String((e && e.message) || e);
+      if ((e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) ||
+          /not allowed by the user agent|permission|denied|revoked/i.test(msg)) {
+        treeCache = null;
+        throw new Error('目录授权已失效。请在 VS Code 里 File > Open Folder 重新选择该文件夹，再运行 ftc-sync。');
+      }
+      throw e;
     });
   }
 
