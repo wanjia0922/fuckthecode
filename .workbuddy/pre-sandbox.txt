@@ -1,0 +1,161 @@
+6
+previousPendingFrame.setAttribute('id', '');
+					previousPendingFrame.remove();
+				}
+				if (!wasFirstLoad) {
+					pendingMessages = [];
+				}
+
+				const newFrame = document.createElement('iframe');
+				newFrame.title = data.title;
+				newFrame.setAttribute('id', 'pending-frame');
+				newFrame.setAttribute('frameborder', '0');
+				newFrame.allowFullscreen = !!options.allowFullscreen;
+
+				const sandboxRules = new Set(['allow-same-origin', 'allow-pointer-lock']);
+				if (options.allowScripts) {
+					sandboxRules.add('allow-scripts');
+					sandboxRules.add('allow-downloads');
+				}
+				if (options.allowForms) {
+					sandboxRules.add('allow-forms');
+				}
+				newFrame.setAttribute('sandbox', Array.from(sandboxRules).join(' '));
+
+				const allowRules = ['cross-origin-isolated;', 'autoplay;'];
+				const supportedFeatures = /** @type {HTMLIFrameElement & { featurePolicy?: { features(): string[] } }} */ (newFrame).featurePolicy?.features();
+				if (supportedFeatures?.includes('local-network-access')) {
+					allowRules.push('local-network-access;');
+				}
+				if (!isFirefox && options.allo
+ad) {
+					pendingMessages = [];
+				}
+
+				const newFrame = document.createElement('iframe');
+				newFrame.title = data.title;
+				newFrame.setAttribute('id', 'pending-frame');
+				newFrame.setAttribute('frameborder', '0');
+				newFrame.allowFullscreen = !!options.allowFullscreen;
+
+				const sandboxRules = new Set(['allow-same-origin', 'allow-pointer-lock']);
+				if (options.allowScripts) {
+					sandboxRules.add('allow-scripts');
+					sandboxRules.add('allow-downloads');
+				}
+				if (options.allowForms) {
+					sandboxRules.add('allow-forms');
+				}
+				newFrame.setAttribute('sandbox', Array.from(sandboxRules).join(' '));
+
+				const allowRules = ['cross-origin-isolated;', 'autoplay;'];
+				const supportedFeatures = /** @type {HTMLIFrameElement & { featurePolicy?: { features(): string[] } }} */ (newFrame).featurePolicy?.features();
+				if (supportedFeatures?.includes('local-network-access')) {
+					allowRules.push('local-network-access;');
+				}
+				if (!isFirefox && options.allowScripts) {
+					allowRules.push('clipboard-read;', 'clipboard-write;');
+				}
+				newFrame.setAttribute('
+				const newFrame = document.createElement('iframe');
+				newFrame.title = data.title;
+				newFrame.setAttribute('id', 'pending-frame');
+				newFrame.setAttribute('frameborder', '0');
+				newFrame.allowFullscreen = !!options.allowFullscreen;
+
+				const sandboxRules = new Set(['allow-same-origin', 'allow-pointer-lock']);
+				if (options.allowScripts) {
+					sandboxRules.add('allow-scripts');
+					sandboxRules.add('allow-downloads');
+				}
+				if (options.allowForms) {
+					sandboxRules.add('allow-forms');
+				}
+				newFrame.setAttribute('sandbox', Array.from(sandboxRules).join(' '));
+
+				const allowRules = ['cross-origin-isolated;', 'autoplay;'];
+				const supportedFeatures = /** @type {HTMLIFrameElement & { featurePolicy?: { features(): string[] } }} */ (newFrame).featurePolicy?.features();
+				if (supportedFeatures?.includes('local-network-access')) {
+					allowRules.push('local-network-access;');
+				}
+				if (!isFirefox && options.allowScripts) {
+					allowRules.push('clipboard-read;', 'clipboard-write;');
+				}
+				newFrame.setAttribute('allow', allowRules.join(' '));
+				// We
+ta.title;
+				newFrame.setAttribute('id', 'pending-frame');
+				newFrame.setAttribute('frameborder', '0');
+				newFrame.allowFullscreen = !!options.allowFullscreen;
+
+				const sandboxRules = new Set(['allow-same-origin', 'allow-pointer-lock']);
+				if (options.allowScripts) {
+					sandboxRules.add('allow-scripts');
+					sandboxRules.add('allow-downloads');
+				}
+				if (options.allowForms) {
+					sandboxRules.add('allow-forms');
+				}
+				newFrame.setAttribute('sandbox', Array.from(sandboxRules).join(' '));
+
+				const allowRules = ['cross-origin-isolated;', 'autoplay;'];
+				const supportedFeatures = /** @type {HTMLIFrameElement & { featurePolicy?: { features(): string[] } }} */ (newFrame).featurePolicy?.features();
+				if (supportedFeatures?.includes('local-network-access')) {
+					allowRules.push('local-network-access;');
+				}
+				if (!isFirefox && options.allowScripts) {
+					allowRules.push('clipboard-read;', 'clipboard-write;');
+				}
+				newFrame.setAttribute('allow', allowRules.join(' '));
+				// We should just be able to use srcdoc, but I wasn't
+				// seeing the service wor
+wFrame.setAttribute('frameborder', '0');
+				newFrame.allowFullscreen = !!options.allowFullscreen;
+
+				const sandboxRules = new Set(['allow-same-origin', 'allow-pointer-lock']);
+				if (options.allowScripts) {
+					sandboxRules.add('allow-scripts');
+					sandboxRules.add('allow-downloads');
+				}
+				if (options.allowForms) {
+					sandboxRules.add('allow-forms');
+				}
+				newFrame.setAttribute('sandbox', Array.from(sandboxRules).join(' '));
+
+				const allowRules = ['cross-origin-isolated;', 'autoplay;'];
+				const supportedFeatures = /** @type {HTMLIFrameElement & { featurePolicy?: { features(): string[] } }} */ (newFrame).featurePolicy?.features();
+				if (supportedFeatures?.includes('local-network-access')) {
+					allowRules.push('local-network-access;');
+				}
+				if (!isFirefox && options.allowScripts) {
+					allowRules.push('clipboard-read;', 'clipboard-write;');
+				}
+				newFrame.setAttribute('allow', allowRules.join(' '));
+				// We should just be able to use srcdoc, but I wasn't
+				// seeing the service worker applying properly.
+				// Fake load an empty on the correct or
+frameborder', '0');
+				newFrame.allowFullscreen = !!options.allowFullscreen;
+
+				const sandboxRules = new Set(['allow-same-origin', 'allow-pointer-lock']);
+				if (options.allowScripts) {
+					sandboxRules.add('allow-scripts');
+					sandboxRules.add('allow-downloads');
+				}
+				if (options.allowForms) {
+					sandboxRules.add('allow-forms');
+				}
+				newFrame.setAttribute('sandbox', Array.from(sandboxRules).join(' '));
+
+				const allowRules = ['cross-origin-isolated;', 'autoplay;'];
+				const supportedFeatures = /** @type {HTMLIFrameElement & { featurePolicy?: { features(): string[] } }} */ (newFrame).featurePolicy?.features();
+				if (supportedFeatures?.includes('local-network-access')) {
+					allowRules.push('local-network-access;');
+				}
+				if (!isFirefox && options.allowScripts) {
+					allowRules.push('clipboard-read;', 'clipboard-write;');
+				}
+				newFrame.setAttribute('allow', allowRules.join(' '));
+				// We should just be able to use srcdoc, but I wasn't
+				// seeing the service worker applying properly.
+				// Fake load an empty on the correct origin and then write r
