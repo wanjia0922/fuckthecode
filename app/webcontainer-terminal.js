@@ -185,6 +185,14 @@
     }
   }
 
+  var serverHook = false;
+  function attachServerHook(instance) {
+    if (serverHook) return;
+    serverHook = true;
+    // 终端里直接敲 npm run dev 也要有预览入口，不能依赖 bridge 的 run() 被调用过。
+    instance.on('server-ready', function (port, url) { setServerHint(url); });
+  }
+
   function boot() {
     if (wc) return Promise.resolve(wc);
     if (bootPromise) return bootPromise;
@@ -193,6 +201,7 @@
       .then(function (m) { return m.WebContainer.boot({ coep: 'credentialless' }); })
       .then(function (instance) {
         wc = instance;
+        attachServerHook(instance);
         // 当前工作区有 package.json 时直接把真实项目挂进去，默认示例只作兜底。
         // 页面加载阶段 IDB 里的 .code-workspace 已经能读到，不必等用户敲 ftc-sync。
         var sync = window.FTCWorkspaceSync;
@@ -200,7 +209,10 @@
           ? sync.autoSyncTo(wc).catch(function () { return null; })
           : Promise.resolve(null);
         return auto.then(function (info) {
-          if (info && sync && typeof sync.hasPackageJson === 'function' && sync.hasPackageJson(info)) {
+          // boot 的 autoSyncTo 可能在 start() 的定时检查里已经完成，本次返回 null。
+          // 用 autoSynced 判定，静态示例代码绝不能覆盖真实工作区 package.json。
+          if (sync && ((info && sync.hasPackageJson && sync.hasPackageJson(info)) ||
+              (sync.autoSynced && sync.hasPackageJson(sync.autoTree)))) {
             return wc;
           }
           return wc.mount({
@@ -688,6 +700,35 @@
     fitToHost();
     // 原生行编辑：所有键盘输入经 onData，字符由 xterm 直接渲染在终端行上。
     term.onData(handleData);
+    // Vite 的 Local/Network 地址可被点击。xterm 内置链接处理器只做 confirm + 新窗口，
+    // 而且 localhost 指向用户本机；这里接管激活事件，改在编辑器里打开真实预览地址。
+    if (term.registerLinkProvider) {
+      term.registerLinkProvider({
+        provideLinks: function (y, callback) {
+          var line = term.buffer.active.getLine(y - 1);
+          if (!line) { callback(null); return; }
+          var text = line.translateToString(true);
+          var links = [];
+          var re = /https?:\/\/[^\s"'<>|,;)\]]+/g;
+          var m;
+          while ((m = re.exec(text))) {
+            var raw = m[0].replace(/[.,;:!?]+$/, '');
+            if (!raw) continue;
+            (function (url) {
+              links.push({
+                text: url,
+                range: {
+                  start: { x: m.index + 1, y: y },
+                  end: { x: m.index + url.length + 1, y: y }
+                },
+                activate: function () { openPreview(url); }
+              });
+            })(raw);
+          }
+          callback(links.length ? links : null);
+        }
+      });
+    }
     if (term.onSelectionChange) {
       term.onSelectionChange(function () {
         var s = term.getSelection ? term.getSelection() : '';
@@ -749,9 +790,77 @@
   // "✓ HTTP 服务就绪" 那行会被擦掉，用户只看到指向本机的 localhost:5173。
   // 用终端容器里的固定 badge 持久展示真正可访问的 webcontainer-api.io 地址。
   var serverHint = null;
+  var serverHintUrl = '';
+  var previewOpenPromise = null;
+  var lastAutoPreviewUrl = '';
+  var autoSyncNoticeCount = 0;
+
+  // 工作区 URL 用 VS Code 自带的 Simple Browser 打开，和 Markdown Preview 一样
+  // 是可切换的编辑器标签，而不是系统浏览器。localhost 是用户本机，必须换成
+  // WebContainer 的 server-ready 地址；splitEditorRight 保证它像预览页那样在右侧。
+  function resolvePreviewUrl(raw) {
+    var value = String(raw || '').trim();
+    value = value.replace(/[),.;\]>]+$/, '');
+    if (!/^https?:\/\//i.test(value)) return '';
+    if (/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?/i.test(value) && serverHintUrl) {
+      return serverHintUrl;
+    }
+    return value;
+  }
+
+  function labelPreviewTab() {
+    var tabs = document.querySelectorAll('.tabs-container .tab.active');
+    for (var i = 0; i < tabs.length; i++) {
+      var label = tabs[i].querySelector('.label-name');
+      if (!label || (label.textContent || '').trim() !== 'Simple Browser') continue;
+      label.textContent = '预览 Vite';
+      label.setAttribute('aria-label', '预览 Vite');
+      label.setAttribute('title', 'WebContainer 页面预览');
+      tabs[i].setAttribute('data-ftc-preview', '1');
+      return;
+    }
+  }
+
+  function openPreview(rawUrl) {
+    var url = resolvePreviewUrl(rawUrl);
+    if (!url) return Promise.resolve(false);
+    if (previewOpenPromise) return previewOpenPromise;
+    previewOpenPromise = getCommands().then(function (c) {
+      var groups = document.querySelectorAll('.editor-group-container').length;
+      if (groups < 2) {
+        return c.executeCommand('workbench.action.splitEditorRight').catch(function () {});
+      }
+      return c.executeCommand('workbench.action.focusSecondEditorGroup').catch(function () {});
+    }).then(function () {
+      return getCommands();
+    }).then(function (c) {
+      return c.executeCommand('simpleBrowser.show', url);
+    }).then(function () {
+      setTimeout(function () {
+        labelPreviewTab();
+        setTimeout(labelPreviewTab, 600);
+      }, 120);
+      return true;
+    }).catch(function () { return false; })
+      .then(function (r) { previewOpenPromise = null; return r; }, function (e) {
+        previewOpenPromise = null;
+        throw e;
+      });
+    return previewOpenPromise;
+  }
+
   function setServerHint(url) {
+    // server-ready 可能在终端面板还没挂载时触发；地址必须无条件记下来，
+    // 否则用户点 Vite 的 localhost 链接时拿不到真实 WebContainer URL。
+    serverHintUrl = String(url || '');
     var host = document.getElementById(TERM_ID);
-    if (!host || !url) return;
+    if (!host || !url) {
+      if (url && url !== lastAutoPreviewUrl) {
+        lastAutoPreviewUrl = url;
+        setTimeout(function () { openPreview(url); }, 120);
+      }
+      return;
+    }
     if (!serverHint || !serverHint.isConnected) {
       serverHint = document.createElement('div');
       serverHint.id = 'ftc-server-hint';
@@ -769,15 +878,28 @@
     var label = document.createElement('span');
     label.textContent = '预览 ';
     var a = document.createElement('a');
-    a.href = url; a.target = '_blank'; a.rel = 'noopener';
+    a.href = url;
+    a.title = '在编辑器中打开预览（Simple Browser）';
     a.textContent = url;
+    a.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      openPreview(url);
+    });
     a.style.cssText = 'color:inherit;text-decoration:underline;';
     serverHint.appendChild(label);
     serverHint.appendChild(a);
+    // 和 Markdown Preview 一样：服务就绪就把页面打开成编辑器标签，不用先找角标。
+    // 只在 URL 变化时开一次，避免 Vite 重连/server-ready 重复事件狂开标签。
+    if (url !== lastAutoPreviewUrl) {
+      lastAutoPreviewUrl = url;
+      setTimeout(function () { openPreview(url); }, 120);
+    }
   }
   function clearServerHint() {
     if (serverHint && serverHint.parentNode) serverHint.parentNode.removeChild(serverHint);
     serverHint = null;
+    serverHintUrl = '';
+    lastAutoPreviewUrl = '';
   }
 
   function focusTerminal() {
@@ -824,6 +946,7 @@
       if (!sync || typeof sync.autoSyncTo !== 'function') return;
       sync.autoSyncTo(wc).then(function (info) {
         if (!info || !term || busy) return;
+        autoSyncNoticeCount++;
         writeln('\x1b[2m✓ 已自动同步当前工作区：' + info.roots.join(', ') +
           '（' + info.files + ' 个文件）\x1b[0m');
         redrawLine();
@@ -847,12 +970,17 @@
       ensureRuntime: function () { return boot(); },
       setServerHint: setServerHint,
       clearServerHint: clearServerHint,
+      // 给回归用：直接触发终端链接相同的预览流程。
+      openPreview: openPreview,
+      get previewUrl() { return serverHintUrl; },
+      get autoSyncNoticeCount() { return autoSyncNoticeCount; },
       // 调试/回归用：验证 Ctrl+C 复制时能可靠建立选区。
       selectAll: function () { if (term && term.selectAll) term.selectAll(); },
       clearSelection: function () { if (term && term.clearSelection) term.clearSelection(); },
       get selection() { return term && term.getSelection ? term.getSelection() : ''; },
       get instance() { return wc; },
       get ready() { return !!term; },
+      get cols() { return term ? term.cols : 0; },
       get busy() { return busy; },
       get inputLine() { return inputLine; }
     };

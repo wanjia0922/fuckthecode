@@ -346,15 +346,15 @@
   // 自动同步只做一次：页面加载时当前工作区已经打开，或后来 File > Open Folder
   // 改变了工作区签名。运行按钮/ftc-sync 仍走 syncTo() 每次强制重扫。
   var autoSyncKey = '';
+  var autoSyncedInfo = null;
   var autoSyncPromise = null;
   function autoSyncTo(wc) {
     if (!wc || !wc.fs) return Promise.resolve(null);
     var key = workspaceKey();
-    // 同一工作区里重复调用不能返回 null：boot() 会用返回值决定还要不要挂默认示例。
-    // 已经自动同步过就直接把缓存树交回去，避免示例 package.json 覆盖真实项目。
-    if (autoSyncKey === key) {
-      return Promise.resolve(hasPackageJson(treeCache) ? treeCache : null);
-    }
+    // 只有"本次真的 mount 了"才返回 info。调用方（终端定时器）据此决定是否
+    // 打印提示；返回缓存树会让同一工作区每 1.5s 刷一行，日志直接被淹没。
+    // boot() 判断是否还要挂默认示例改看 autoSynced/autoTree。
+    if (autoSyncKey === key) return Promise.resolve(null);
     if (autoSyncPromise) return autoSyncPromise;
     autoSyncPromise = scan().then(function (info) {
       if (!info || !Object.keys(info.tree).length) {
@@ -366,6 +366,7 @@
       if (!hasPackageJson(info)) { autoSyncKey = key; return null; }
       return wc.mount(info.tree).then(function () {
         autoSyncKey = key;
+        autoSyncedInfo = info;
         treeCache = info;
         lastSync = Date.now();
         return info;
@@ -387,6 +388,7 @@
       if (!info || !Object.keys(info.tree).length) return null;
       return wc.mount(info.tree).then(function () {
         autoSyncKey = workspaceKey();
+        autoSyncedInfo = info;
         return info;
       });
     });
@@ -402,6 +404,8 @@
     detectEntry: detectEntry,
     detectRun: detectRun,
     get tree() { return treeCache; },
+    get autoTree() { return autoSyncedInfo; },
+    get autoSynced() { return !!autoSyncedInfo && hasPackageJson(autoSyncedInfo); },
     get lastSync() { return lastSync; },
     get fileCount() { return treeCache ? treeCache.files : 0; }
   };

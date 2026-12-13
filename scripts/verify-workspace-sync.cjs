@@ -110,6 +110,13 @@ async function makeParentAndChild(page) {
     } catch (e) { autoMounted = false; }
     check('页面加载后自动同步 package.json 工作区', autoMounted);
 
+    // 定时器每次检查都不能把缓存当新 mount，更不能重复刷提示。
+    const noticeBefore = await page.evaluate(() => window.FTCTerminal.autoSyncNoticeCount || 0);
+    await page.waitForTimeout(5000);
+    const noticeAfter = await page.evaluate(() => window.FTCTerminal.autoSyncNoticeCount || 0);
+    check('自动同步提示不重复刷屏', noticeAfter === noticeBefore,
+      noticeBefore + ' -> ' + noticeAfter);
+
     const scan = await page.evaluate(() =>
       window.FTCWorkspaceSync.scan().then(i => i ? {
         roots: i.roots, files: i.files,
