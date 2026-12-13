@@ -255,6 +255,9 @@
       serverHook = true;
       wc.on('server-ready', function (port, url) {
         log('\n✓ HTTP 服务就绪（端口 ' + port + '）：' + url + '\n');
+        // vite 会清屏重绘终端，上面那行日志会被擦掉；固定 badge 持久展示地址。
+        var t = termApi();
+        if (t && t.setServerHint) t.setServerHint(url);
       });
     }
     return wc;
@@ -315,6 +318,34 @@
     });
   }
 
+  // 工作区项目声明了依赖但容器里没装过时，先跑一次 npm install。
+  // 不装的话 `npm run dev` 只会得到 "jsh: command not found: vite"，
+  // 一键运行形同虚设。已装过（node_modules 存在）则跳过，避免每次 60 秒。
+  async function installDepsIfNeeded(inst, tree) {
+    var pkgNode = tree && tree['package.json'];
+    var count = 0;
+    if (pkgNode && pkgNode.file && pkgNode.file.contents) {
+      try {
+        var pkg = JSON.parse(pkgNode.file.contents);
+        count = Object.keys(pkg.dependencies || {}).length +
+          Object.keys(pkg.devDependencies || {}).length;
+      } catch (e) { /* 坏 package.json 跳过 */ }
+    }
+    if (!count) return;
+    try {
+      await inst.fs.readdir('node_modules', { encoding: 'utf8' });
+      return; // 已安装
+    } catch (e) { /* 不存在，继续安装 */ }
+    log('检测到 ' + count + ' 个依赖未安装，先执行 npm install…\n');
+    // 超时只让本次等待结束，绝不能 kill currentProcess —— 那时它可能已经是
+    // 后面启动的 dev server，误杀会让 vite 无声退出。
+    var code = await Promise.race([
+      spawnAndWait('npm', ['install']),
+      wait(240000).then(function () { return -1; })
+    ]);
+    if (code !== 0) log('\x1b[33mnpm install 退出码 ' + code + '，仍尝试启动项目\x1b[0m\n');
+  }
+
   async function run() {
     showTerminal();
     try {
@@ -339,12 +370,15 @@
         }
         var wcInst = await boot();
         await sync.syncTo(wcInst);
+        await installDepsIfNeeded(wcInst, info.tree);
         log('$ ' + plan.label + '\n');
         var wexit = 0;
         if (plan.kind === 'server') {
           // 开发服务器是长驻进程，不等 exit。进程保持运行，server-ready
           // 事件会把可点击 URL 写进终端。
-          currentProcess = await wcInst.spawn(plan.command, plan.args);
+          // 和终端 runProcessDetached 保持一致：带 terminal 选项才有 TTY，
+          // vite 才会实时输出 banner / Local URL，否则输出停在 "> vite"。
+          currentProcess = await wcInst.spawn(plan.command, plan.args, { terminal: { cols: 100, rows: 30 } });
           currentProcess.output.pipeTo(new WritableStream({
             write: function (chunk) {
               var raw = String(chunk);
@@ -355,6 +389,8 @@
           }));
           currentProcess.exit.then(function (code) {
             window.__ftcWcLastExit = code;
+            var t = termApi();
+            if (t && t.clearServerHint) t.clearServerHint();
           });
           // 开发服务器长驻，不等 exit；启动即视为成功，让 run() 返回并落提示符。
           window.__ftcWcLastExit = 0;

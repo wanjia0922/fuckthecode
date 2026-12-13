@@ -280,6 +280,9 @@
   // ---- 原生行编辑：输入直接由 xterm 渲染在终端行上，带真实光标 ----
   var inputLine = '';
   var cursorPos = 0;
+  // xterm 在 Ctrl+C 时会先把选区清掉再走 onData，所以必须缓存最近一次选区文本。
+  var lastSelectionText = '';
+  var lastSelectionAt = 0;
 
   // 重绘当前输入行：回车首 → 提示符 → 缓冲内容 → 清到行尾 → 光标定位。
   function redrawLine() {
@@ -298,6 +301,17 @@
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(sel).catch(function () {});
     }
+    return true;
+  }
+
+  // 复制优先：Ctrl+C 到达时 xterm 选区可能已被清空，用缓存文本写剪贴板，
+  // 并消费掉缓存，避免之后的 Ctrl+C 被误判成复制。
+  function copyRecentSelection() {
+    if (Date.now() - lastSelectionAt > 1500 || !lastSelectionText) return false;
+    var s = lastSelectionText;
+    lastSelectionAt = 0;
+    if (navigator.clipboard && navigator.clipboard.writeText)
+      navigator.clipboard.writeText(s).catch(function () {});
     return true;
   }
 
@@ -338,10 +352,13 @@
     // 命令执行中：只响应 Ctrl+C，其余丢弃（原生 shell 也是排队/忽略）。
     if (busy) {
       if (s === '\u0003') {
+        // 刚刚有选区：xterm 已处理复制并清了选区，别当成中断。
+        if (copyRecentSelection()) return;
         if (copySelection()) return;
         if (runningProcesses.length) {
           runningProcesses.forEach(function (p) { try { p.kill(); } catch (e) {} });
           runningProcesses = [];
+          clearServerHint();
         }
         try { term.write('^C\r\n'); } catch (e) {}
       }
@@ -370,10 +387,12 @@
     }
     // Ctrl+C：有选区就复制（不打断命令行）；没选区才放弃当前行。
     if (s === '\u0003') {
+      if (copyRecentSelection()) return;
       if (copySelection()) return;
       if (runningProcesses.length) {
         runningProcesses.forEach(function (p) { try { p.kill(); } catch (e) {} });
         runningProcesses = [];
+        clearServerHint();
         write('^C\r\n');
         prompt();
         return;
@@ -617,6 +636,16 @@
       if (moved > 3) return; // 拖选文本：不动焦点，保留选区
       setTimeout(function () { try { if (term) term.focus(); } catch (e) {} }, 0);
     });
+    // Ctrl+C 时浏览器 copy 事件会先清掉 xterm 选区，随后 \u0003 才到 onData。
+    // 捕获阶段先把选区写进剪贴板并记时间戳，避免 handleData 误判成"无选区"清掉输入行。
+    host.addEventListener('copy', function () {
+      try {
+        var sel = term && term.getSelection ? term.getSelection() : '';
+        if (sel && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(sel).catch(function () {});
+        }
+      } catch (e) {}
+    }, true);
     // 右键：有选区就复制（原生终端习惯），没选区交给系统菜单。
     host.addEventListener('contextmenu', function (ev) {
       if (!term || !term.hasSelection || !term.hasSelection()) return;
@@ -648,6 +677,12 @@
     fitToHost();
     // 原生行编辑：所有键盘输入经 onData，字符由 xterm 直接渲染在终端行上。
     term.onData(handleData);
+    if (term.onSelectionChange) {
+      term.onSelectionChange(function () {
+        var s = term.getSelection ? term.getSelection() : '';
+        if (s) { lastSelectionText = s; lastSelectionAt = Date.now(); }
+      });
+    }
     // 不写大标题：会跟 VS Code 原生 Terminal 标签栏重叠。
     writeln('\x1b[2mWebContainer · Node.js in browser Terminal\x1b[0m');
     writeln('输入 \x1b[1;33mhelp\x1b[0m 查看命令。试试：\x1b[1;33mnpm install chalk\x1b[0m 然后 \x1b[1;33mnode index.js\x1b[0m');
@@ -698,6 +733,41 @@
   }
 
   var wasPanelVisible = false;
+
+  // dev server 就绪地址：vite 会用 \x1b[1;1H\x1b[0J 清屏重绘，写进 xterm 的
+  // "✓ HTTP 服务就绪" 那行会被擦掉，用户只看到指向本机的 localhost:5173。
+  // 用终端容器里的固定 badge 持久展示真正可访问的 webcontainer-api.io 地址。
+  var serverHint = null;
+  function setServerHint(url) {
+    var host = document.getElementById(TERM_ID);
+    if (!host || !url) return;
+    if (!serverHint || !serverHint.isConnected) {
+      serverHint = document.createElement('div');
+      serverHint.id = 'ftc-server-hint';
+      serverHint.style.cssText = [
+        'position:absolute;right:12px;top:6px;z-index:6;max-width:62%;',
+        'padding:2px 8px;border-radius:3px;white-space:nowrap;',
+        'overflow:hidden;text-overflow:ellipsis;pointer-events:auto;',
+        'font:12px/18px var(--vscode-ui-font,"Segoe UI",sans-serif);',
+        'background:var(--vscode-badge-background,rgba(90,90,90,.75));',
+        'color:var(--vscode-badge-foreground,#fff);'
+      ].join('');
+      host.appendChild(serverHint);
+    }
+    serverHint.textContent = '';
+    var label = document.createElement('span');
+    label.textContent = '预览 ';
+    var a = document.createElement('a');
+    a.href = url; a.target = '_blank'; a.rel = 'noopener';
+    a.textContent = url;
+    a.style.cssText = 'color:inherit;text-decoration:underline;';
+    serverHint.appendChild(label);
+    serverHint.appendChild(a);
+  }
+  function clearServerHint() {
+    if (serverHint && serverHint.parentNode) serverHint.parentNode.removeChild(serverHint);
+    serverHint = null;
+  }
 
   function focusTerminal() {
     if (term) { try { term.focus(); } catch (e) {} }
@@ -751,6 +821,12 @@
       },
       // SDK 只允许单例；桥接模块复用这里已启动的实例，避免第二次 boot 永久 pending。
       ensureRuntime: function () { return boot(); },
+      setServerHint: setServerHint,
+      clearServerHint: clearServerHint,
+      // 调试/回归用：验证 Ctrl+C 复制时能可靠建立选区。
+      selectAll: function () { if (term && term.selectAll) term.selectAll(); },
+      clearSelection: function () { if (term && term.clearSelection) term.clearSelection(); },
+      get selection() { return term && term.getSelection ? term.getSelection() : ''; },
       get instance() { return wc; },
       get ready() { return !!term; },
       get busy() { return busy; },
