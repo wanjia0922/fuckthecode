@@ -193,11 +193,22 @@
       .then(function (m) { return m.WebContainer.boot({ coep: 'credentialless' }); })
       .then(function (instance) {
         wc = instance;
-        return wc.mount({
-          'package.json': { file: { contents: JSON.stringify(PROJECT, null, 2) } },
-          'index.js': { file: { contents: MAIN_JS } },
-          'README.md': { file: { contents: '# workspace\n\n在终端里执行：\n\n```\nnpm install chalk\nnode index.js\n```\n' } }
-        }).then(function () { return wc; });
+        // 当前工作区有 package.json 时直接把真实项目挂进去，默认示例只作兜底。
+        // 页面加载阶段 IDB 里的 .code-workspace 已经能读到，不必等用户敲 ftc-sync。
+        var sync = window.FTCWorkspaceSync;
+        var auto = (sync && typeof sync.autoSyncTo === 'function')
+          ? sync.autoSyncTo(wc).catch(function () { return null; })
+          : Promise.resolve(null);
+        return auto.then(function (info) {
+          if (info && sync && typeof sync.hasPackageJson === 'function' && sync.hasPackageJson(info)) {
+            return wc;
+          }
+          return wc.mount({
+            'package.json': { file: { contents: JSON.stringify(PROJECT, null, 2) } },
+            'index.js': { file: { contents: MAIN_JS } },
+            'README.md': { file: { contents: '# workspace\n\n在终端里执行：\n\n```\nnpm install chalk\nnode index.js\n```\n' } }
+          }).then(function () { return wc; });
+        });
       })
       .catch(function (e) { bootPromise = null; throw e; });
     return bootPromise;
@@ -805,6 +816,19 @@
     // 实测在用户交互上下文中 boot 的 iframe 握手会被饿死。
     boot().catch(function () { /* execute 时会重试 */ });
     setInterval(autoMountTerminal, 500);
+    // 用户在页面打开后再选文件夹：URL / Explorer 根节点变了就自动 mount。
+    // 不写死只扫一次，否则"先开页面再 Open Folder"仍然要手敲 ftc-sync。
+    setInterval(function () {
+      if (!wc) return;
+      var sync = window.FTCWorkspaceSync;
+      if (!sync || typeof sync.autoSyncTo !== 'function') return;
+      sync.autoSyncTo(wc).then(function (info) {
+        if (!info || !term || busy) return;
+        writeln('\x1b[2m✓ 已自动同步当前工作区：' + info.roots.join(', ') +
+          '（' + info.files + ' 个文件）\x1b[0m');
+        redrawLine();
+      }).catch(function () { /* 授权失效等错误由 ftc-sync / 运行按钮提示 */ });
+    }, 1500);
     // 用户切换明暗主题时 CSS 变量会变，定期同步终端配色与字体。
     setInterval(syncTheme, 600);
     window.FTCTerminal = {

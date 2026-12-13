@@ -35,6 +35,45 @@ async function makeProject(page, name, indexSource) {
   await page.waitForTimeout(9000);
 }
 
+async function makeParentAndChild(page) {
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const parent = await root.getDirectoryHandle('SYNC_PARENT_E2E', { create: true });
+    // 父目录树里放一个同名子目录，复现浏览器扁平化句柄下 Temp/demo 都注册成根。
+    await parent.getDirectoryHandle('SYNC_CHILD_E2E', { create: true });
+    // 真正的子项目作为独立句柄注册，package.json 在它自己的根。
+    const child = await root.getDirectoryHandle('SYNC_CHILD_E2E', { create: true });
+    async function put(dir, name, text) {
+      const h = await dir.getFileHandle(name, { create: true });
+      const w = await h.createWritable();
+      await w.write(text);
+      await w.close();
+    }
+    await put(parent, 'notes.md', '# parent');
+    await put(child, 'package.json', JSON.stringify({
+      name: 'child', type: 'module', scripts: { dev: 'vite' }
+    }));
+    await put(child, 'index.html', '<html></html>');
+    // addRootFolder 会触发 workbench 重载，picker 必须每次重载后重新打补丁。
+    window.showDirectoryPicker = async () => parent;
+  });
+  await page.evaluate(async m => {
+    const api = await import(m);
+    await api.commands.executeCommand('workbench.action.addRootFolder');
+  }, MOD);
+  await page.waitForTimeout(9000);
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const child = await root.getDirectoryHandle('SYNC_CHILD_E2E', { create: true });
+    window.showDirectoryPicker = async () => child;
+  });
+  await page.evaluate(async m => {
+    const api = await import(m);
+    await api.commands.executeCommand('workbench.action.addRootFolder');
+  }, MOD);
+  await page.waitForTimeout(9000);
+}
+
 (async () => {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   const ctx = await browser.newContext({
@@ -56,6 +95,20 @@ async function makeProject(page, name, indexSource) {
 
     await makeProject(page, 'SYNC_E2E_PROJECT',
       'import { greet } from "./lib.js"; console.log("SYNC_OK", greet("World"));');
+
+    let autoMounted = true;
+    try {
+      await page.waitForFunction(async () => {
+        const inst = window.FTCTerminal && window.FTCTerminal.instance;
+        if (!inst || !inst.fs) return false;
+        try {
+          const raw = await inst.fs.readFile('package.json');
+          const text = raw instanceof Uint8Array ? new TextDecoder().decode(raw) : String(raw);
+          return JSON.parse(text).name === 'e2e';
+        } catch (e) { return false; }
+      }, null, { timeout: 180000 });
+    } catch (e) { autoMounted = false; }
+    check('页面加载后自动同步 package.json 工作区', autoMounted);
 
     const scan = await page.evaluate(() =>
       window.FTCWorkspaceSync.scan().then(i => i ? {
@@ -104,6 +157,37 @@ async function makeProject(page, name, indexSource) {
       window.__ftcWcLastError !== undefined, null, { timeout: 180000 });
     const r2 = await page.evaluate(() => window.__ftcWcLastOutput || '');
     check('编辑后重新同步生效', /SYNC_VERSION_TWO/.test(r2), r2.slice(-140));
+
+    // 多句柄场景：父目录 + 子项目都在 IDB/当前工作区里，必须把子项目铺到容器根，
+    // 不能把父目录连同子目录一起挂进去（否则 package.json 不在根）。
+    // 用全新 context，避免上面单项目用例的句柄留在同一个工作区里干扰断言。
+    const nestedCtx = await browser.newContext({ serviceWorkers: 'allow' });
+    const nestedPage = await nestedCtx.newPage();
+    nestedPage.on('pageerror', e => errors.push('nested: ' + e.message.slice(0, 200)));
+    await nestedPage.goto(ORIGIN + '/vscode/index.html', { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await nestedPage.waitForTimeout(16000);
+    await makeParentAndChild(nestedPage);
+    const nested = await nestedPage.evaluate(() =>
+      window.FTCWorkspaceSync.scan().then(i => i ? {
+        roots: i.roots, main: i.main, files: i.files,
+        keys: Object.keys(i.tree).sort(),
+        plan: window.FTCWorkspaceSync.detectRun(i.tree)
+      } : null));
+    check('当前工作区包含父目录和子项目',
+      !!nested && nested.roots.length === 2 &&
+      nested.roots.some(r => /SYNC_PARENT_E2E/i.test(r)) &&
+      nested.roots.some(r => /SYNC_CHILD_E2E/i.test(r)),
+      JSON.stringify(nested && nested.roots));
+    check('含 package.json 的子项目挂到容器根',
+      !!nested && nested.keys.indexOf('package.json') >= 0 &&
+      nested.keys.indexOf('index.html') >= 0 &&
+      !nested.keys.some(k => /SYNC_(PARENT|CHILD)_E2E/i.test(k)),
+      JSON.stringify(nested && nested.keys));
+    check('子项目识别为 vite 开发服务',
+      !!nested && nested.plan && nested.plan.kind === 'server' &&
+      nested.plan.label === 'npm run dev', JSON.stringify(nested && nested.plan));
+    await nestedCtx.close();
+
     check('无页面致命错误', errors.length === 0, JSON.stringify(errors.slice(0, 2)));
   } finally {
     await browser.close();

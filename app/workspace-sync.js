@@ -16,6 +16,7 @@
   var DB_NAME = 'vscode-web-db';
   var DB_VERSION = 3;
   var STORE = 'vscode-filehandles-store';
+  var USERDATA_STORE = 'vscode-userdata-store';
   var SKIP_DIRS = /^(node_modules|\.git|dist|build|out|\.vscode|\.cache|coverage|tmp|temp)$/i;
   var MAX_FILES = 400;
   var MAX_SIZE = 2 * 1024 * 1024; // 单文件 2MB 上限
@@ -58,6 +59,102 @@
         tx.onerror = function () { db.close(); reject(tx.error || new Error('读取句柄失败')); };
       });
     });
+  }
+
+  function decodeBytes(value) {
+    if (value == null) return '';
+    if (typeof value === 'string') return value;
+    try {
+      if (value instanceof ArrayBuffer) return new TextDecoder().decode(new Uint8Array(value));
+      if (ArrayBuffer.isView(value)) return new TextDecoder().decode(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+    } catch (e) { /* 非文本数据忽略 */ }
+    return '';
+  }
+
+  // 当前工作区来自 URL 的 ?workspace=<code-workspace URI> 或 ?folder=<folder URI>。
+  // VS Code Web 把 .code-workspace 内容存在 vscode-userdata-store，里面就是当前根
+  // 文件夹列表。只认这个列表，历史句柄不再混进容器。
+  function readStore(store, key) {
+    if (!key) return Promise.resolve(null);
+    return openDb().then(function (db) {
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction(store, 'readonly');
+          var req = tx.objectStore(store).get(key);
+          req.onsuccess = function () { resolve(req.result || null); };
+          req.onerror = function () { resolve(null); };
+          tx.oncomplete = function () { db.close(); };
+          tx.onerror = function () { db.close(); resolve(null); };
+        } catch (e) { db.close(); resolve(null); }
+      });
+    }).catch(function () { return null; });
+  }
+
+  function normalizeName(value) {
+    var s = String(value || '').trim();
+    try { s = decodeURIComponent(s); } catch (e) { /* 原样 */ }
+    s = s.replace(/\\/g, '/');
+    var parts = s.split('/').filter(Boolean);
+    return (parts.length ? parts[parts.length - 1] : s).replace(/^\/+/, '').toLowerCase();
+  }
+
+  // VS Code 给同名目录句柄加 "-1"、"-2" 后缀，识别时按前缀匹配。
+  function nameMatches(handleName, wanted) {
+    var h = normalizeName(handleName);
+    var w = normalizeName(wanted);
+    if (!h || !w) return false;
+    if (h === w) return true;
+    var m = new RegExp('^' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '-\\d+(\\.[^.]+)?$');
+    return m.test(h);
+  }
+
+  function currentFoldersFromDom() {
+    // Explorer 根节点是"当前编辑器文件夹"最直接的证据。workspace-bookmarks.js
+    // 在 workspace-sync.js 之前加载，currentFolders() 可直接复用。
+    var api = window.FTCWorkspace;
+    if (!api || typeof api.currentFolders !== 'function') return [];
+    return api.currentFolders().map(normalizeName).filter(Boolean);
+  }
+
+  function currentWorkspaceNames() {
+    var q = new URL(location.href).searchParams;
+    var wsRaw = q.get('workspace');
+    var folderRaw = q.get('folder');
+    if (!wsRaw && !folderRaw) return Promise.resolve(currentFoldersFromDom());
+    if (folderRaw) return Promise.resolve([normalizeName(folderRaw)].filter(Boolean));
+
+    var path = String(wsRaw).replace(/^[a-z][a-z0-9+.-]*:/i, '').replace(/^\/+/, '');
+    return readStore(USERDATA_STORE, '/' + path).then(function (value) {
+      var raw = decodeBytes(value);
+      var names = [];
+      try {
+        var cfg = JSON.parse(raw);
+        (cfg.folders || []).forEach(function (folder) {
+          var n = normalizeName(folder.uri || folder.path || folder);
+          if (n) names.push(n);
+        });
+      } catch (e) { /* URL 里的 workspace 可能还没落盘 */ }
+      if (!names.length) names = currentFoldersFromDom();
+      if (!names.length && wsRaw) names.push(normalizeName(wsRaw));
+      return names;
+    });
+  }
+
+  function activeHandles(dirs, names) {
+    if (!names || !names.length) return dirs;
+    var picked = [];
+    var used = {};
+    names.forEach(function (name) {
+      dirs.forEach(function (d, idx) {
+        if (used[idx] || !nameMatches(d.name, name)) return;
+        used[idx] = true;
+        // 保留句柄原始名字给用户看；匹配/父目录判断统一走 normalizeName。
+        picked.push({ root: d.name, handle: d.handle, key: d.name });
+      });
+    });
+    // 当前工作区句柄还没写进 IDB（或全部失效）时不要退回全历史：
+    // 那正是"同步到别的文件夹"的根因。返回空让调用方明确报错。
+    return picked;
   }
 
   function isTextFile(name) {
@@ -103,32 +200,62 @@
   }
 
   function scan() {
-    return readAllHandles().then(function (dirs) {
-      if (!dirs.length) { treeCache = null; return null; }
-      var stats = { files: 0 };
-      // 历史目录句柄里可能混着早已删掉/换位置的旧文件夹。任何一个失败就
-      // 抛错会让"重新选的文件夹"也跟着用不了 —— 逐个隔离，坏的跳过。
-      return Promise.all(dirs.map(function (d) {
-        var rootName = d.name.replace(/[\\/]/g, '_') || 'workspace';
-        return walkDir(d.handle, '', stats).then(function (tree) {
-          return { root: rootName, tree: tree };
-        }).catch(function () { return null; });
-      })).then(function (all) {
-        var parts = all.filter(Boolean);
-        if (!parts.length) {
+    return currentWorkspaceNames().then(function (names) {
+      return readAllHandles().then(function (dirs) {
+        if (!dirs.length) { treeCache = null; return null; }
+        // 关键修正：VS Code 的 IndexedDB 里会堆积所有历史 Open Folder 句柄。
+        // 全文扫描会把父目录/旧目录一起挂进容器，"当前编辑器文件夹"反而淹没在里面。
+        // 这里先按当前工作区配置 / Explorer 根节点过滤，只同步正在编辑的文件夹。
+        var active = activeHandles(dirs, names);
+        if (names.length && !active.length) {
           treeCache = null;
-          throw new Error('存的所有目录句柄都已失效。请在 VS Code 里 File > Close Folder，再 File > Open Folder 重新选择该文件夹。');
+          throw new Error('当前编辑器的文件夹句柄没有授权或已失效。请在 VS Code 里 File > Close Folder，再 File > Open Folder 重新选择当前文件夹。');
         }
-        // 单文件夹直接挂到根；多文件夹各自一个子目录，避免 package.json 冲突。
-        var merged = {};
-        if (parts.length === 1) {
-          merged = parts[0].tree;
-        } else {
-          parts.forEach(function (p) { merged[p.root] = { directory: p.tree }; });
-        }
-        treeCache = { tree: merged, roots: parts.map(function (p) { return p.root; }), files: stats.files, at: Date.now() };
-        lastSync = Date.now();
-        return treeCache;
+        if (!active.length) { treeCache = null; return null; }
+        var stats = { files: 0 };
+        // 历史目录句柄里可能混着早已删掉/换位置的旧文件夹。任何一个失败就
+        // 抛错会让"重新选的文件夹"也跟着用不了 —— 逐个隔离，坏的跳过。
+        return Promise.all(active.map(function (d) {
+          var rootName = (d.root || d.name).replace(/[\\/]/g, '_') || 'workspace';
+          return walkDir(d.handle, '', stats).then(function (tree) {
+            return { root: rootName, rootKey: normalizeName(d.root || d.name), tree: tree };
+          }).catch(function () { return null; });
+        })).then(function (all) {
+          var parts = all.filter(Boolean);
+          if (!parts.length) {
+            treeCache = null;
+            throw new Error('当前工作区的目录句柄已失效。请在 VS Code 里 File > Close Folder，再 File > Open Folder 重新选择该文件夹。');
+          }
+          // 含 package.json 的目录就是要跑的项目，必须挂到容器根，否则
+          // npm run dev / vite 找不到自己的 package.json、配置和入口相对路径。
+          // 多根工作区里若同时有父目录（如 Temp 包着 demo），父目录只是容器，
+          // 不再单独挂一份，避免把项目/CDN 文件重复塞进容器。
+          var mainIdx = 0;
+          for (var i = 0; i < parts.length; i++) {
+            if (parts[i].tree['package.json'] && parts[i].tree['package.json'].file) { mainIdx = i; break; }
+          }
+          var mainRoot = parts[mainIdx].root;
+          var mainKey = parts[mainIdx].rootKey;
+          var merged = {};
+          parts.forEach(function (p, idx) {
+            if (idx === mainIdx) {
+              // 主项目内容直接铺到根
+              Object.keys(p.tree).forEach(function (k) { merged[k] = p.tree[k]; });
+              return;
+            }
+            // 其它根若是主项目的父目录（树里含主项目名），跳过；否则挂成子目录
+            var containsMain = Object.keys(p.tree).some(function (k) {
+              return normalizeName(k) === mainKey && p.tree[k] && p.tree[k].directory;
+            });
+            if (containsMain) return;
+            merged[p.root] = { directory: p.tree };
+          });
+          treeCache = { tree: merged, roots: parts.map(function (p) { return p.root; }),
+            main: mainRoot, workspace: names.slice(), current: true,
+            files: stats.files, at: Date.now() };
+          lastSync = Date.now();
+          return treeCache;
+        });
       });
     }).catch(function (e) {
       // 目录句柄的授权可能已失效（刷新页面、清权限、换浏览器配置都会触发）。
@@ -205,17 +332,73 @@
     return entry ? { kind: 'node', command: 'node', args: [entry], label: 'node ' + entry, entry: entry } : null;
   }
 
+  function hasPackageJson(info) {
+    return !!(info && info.tree && info.tree['package.json'] && info.tree['package.json'].file);
+  }
+
+  // 只靠 URL 变化判断"工作区换了"不够：多根工作区加/删文件夹时 URL 的
+  // code-workspace 文件是同一个。Explorer 根节点名也必须进签名。
+  function workspaceKey() {
+    var names = currentFoldersFromDom().slice().sort().join('|');
+    return location.href + '#' + names;
+  }
+
+  // 自动同步只做一次：页面加载时当前工作区已经打开，或后来 File > Open Folder
+  // 改变了工作区签名。运行按钮/ftc-sync 仍走 syncTo() 每次强制重扫。
+  var autoSyncKey = '';
+  var autoSyncPromise = null;
+  function autoSyncTo(wc) {
+    if (!wc || !wc.fs) return Promise.resolve(null);
+    var key = workspaceKey();
+    // 同一工作区里重复调用不能返回 null：boot() 会用返回值决定还要不要挂默认示例。
+    // 已经自动同步过就直接把缓存树交回去，避免示例 package.json 覆盖真实项目。
+    if (autoSyncKey === key) {
+      return Promise.resolve(hasPackageJson(treeCache) ? treeCache : null);
+    }
+    if (autoSyncPromise) return autoSyncPromise;
+    autoSyncPromise = scan().then(function (info) {
+      if (!info || !Object.keys(info.tree).length) {
+        autoSyncKey = key;
+        return null;
+      }
+      // 用户明确要求：检测到工作区 package.json 就自动同步进容器，
+      // 不要等手敲 ftc-sync，也不要让默认示例 package.json 占着根。
+      if (!hasPackageJson(info)) { autoSyncKey = key; return null; }
+      return wc.mount(info.tree).then(function () {
+        autoSyncKey = key;
+        treeCache = info;
+        lastSync = Date.now();
+        return info;
+      });
+    }).catch(function (e) {
+      // 授权失败等不要每 1.5s 刷一次错误；签名保持不变，等用户重新 Open Folder。
+      autoSyncKey = key;
+      throw e;
+    }).then(function (r) { autoSyncPromise = null; return r; }, function (e) {
+      autoSyncPromise = null;
+      throw e;
+    });
+    return autoSyncPromise;
+  }
+
   function syncTo(wc) {
     if (!wc || !wc.fs) return Promise.resolve(null);
     return scan().then(function (info) {
       if (!info || !Object.keys(info.tree).length) return null;
-      return wc.mount(info.tree).then(function () { return info; });
+      return wc.mount(info.tree).then(function () {
+        autoSyncKey = workspaceKey();
+        return info;
+      });
     });
   }
 
   window.FTCWorkspaceSync = {
     scan: scan,
     syncTo: syncTo,
+    autoSyncTo: autoSyncTo,
+    workspaceKey: workspaceKey,
+    hasPackageJson: hasPackageJson,
+    currentNames: currentWorkspaceNames,
     detectEntry: detectEntry,
     detectRun: detectRun,
     get tree() { return treeCache; },
