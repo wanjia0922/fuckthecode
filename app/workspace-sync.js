@@ -460,7 +460,8 @@
         treeCache = info;
         autoSyncedInfo = info;
         lastSync = Date.now();
-        // 文件确实变了才刷新预览，避免 1.5s 定时扫描反复重载页面。
+        // 本地预览桥里 Vite 的 HMR WebSocket 不能稳定连上，文件差量写入容器
+        // 后仍需主动刷新预览；head 补丁会保留 dev server 注入的样式。
         if (count > 0) {
           var t = window.FTCTerminal;
           if (t && t.schedulePreviewRefresh) t.schedulePreviewRefresh();
@@ -475,7 +476,7 @@
   var liveLastError = '';
   function startLiveSync(wc, intervalMs) {
     if (!wc || !wc.fs || liveTimer) return;
-    var ms = Number(intervalMs) || 1500;
+    var ms = Number(intervalMs) || 400;
     liveTimer = setInterval(function () {
       if (liveSyncing || !treeCache) return;
       liveSyncing = true;

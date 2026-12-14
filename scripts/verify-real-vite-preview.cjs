@@ -70,7 +70,9 @@ const cacheToken = (workbenchHtml.match(/TOKEN\s*=\s*'([^']+)'/) || [])[1] || ''
         '<script type="module" src="/src/main.js"></script>',
         '</body></html>'
       ].join('\n'));
+      await put(src, 'style.css', 'h1 { color: rgb(1, 2, 3); }');
       await put(src, 'main.js', [
+        'import "./style.css";',
         'console.log("' + jsMark + '");',
         'document.getElementById("app").textContent += " LOADED";'
       ].join('\n'));
@@ -164,31 +166,64 @@ const cacheToken = (workbenchHtml.match(/TOKEN\s*=\s*'([^']+)'/) || [])[1] || ''
       frameText.indexOf(HTML_MARK) >= 0 && tabs.some(t => /预览 Vite/.test(t)),
       'text=' + frameText.slice(0, 100) + ' tabs=' + JSON.stringify(tabs));
 
-    // DOM 原位补丁必须让模块脚本重新执行，否则改 main.js 后页面不会更新。
+    const previewFrame = () => page.frames().find(f => f.url().indexOf('/__ftc_preview/') >= 0);
+    for (let i = 0; i < 30; i++) {
+      const f = previewFrame();
+      if (f) {
+        try {
+          const t = await f.evaluate(() => document.body ? document.body.innerText : '');
+          if (t.indexOf('LOADED') >= 0) break;
+        } catch (e) {}
+      }
+      await page.waitForTimeout(1000);
+    }
+    const styleBefore = await (async () => {
+      const f = previewFrame();
+      return f ? f.evaluate(() => getComputedStyle(document.getElementById('app')).color) : '';
+    })();
+    check('Vite 初始样式由 dev server 注入', /rgb\(1, 2, 3\)/.test(styleBefore), styleBefore);
+
+    // 本地桥里 Vite HMR WebSocket 不稳定，差量写入容器后由宿主主动刷新预览。
+    // 刷新必须保留 dev server 注入的 <style data-vite-dev-id>。
+    const refreshCountBefore = await page.evaluate(() => window.FTCTerminal.previewRefreshCount);
     await page.evaluate(async () => {
       const root = await navigator.storage.getDirectory();
       const proj = await root.getDirectoryHandle('REAL_VITE_E2E');
       const src = await proj.getDirectoryHandle('src');
       const h = await src.getFileHandle('main.js');
       const w = await h.createWritable();
-      await w.write('document.getElementById("app").textContent = "REAL_VITE_RELOADED";');
+      await w.write([
+        'import "./style.css";',
+        'document.getElementById("app").textContent = "REAL_VITE_RELOADED";'
+      ].join('\n'));
       await w.close();
       await window.FTCWorkspaceSync.syncChanged(window.FTCTerminal.instance);
     });
-    let reloadedText = '';
+    let reloadedText = '', styleAfter = '';
     for (let i = 0; i < 30; i++) {
-      for (const f of page.frames()) {
-        if (f.url().indexOf('/__ftc_preview/') < 0) continue;
+      const f = previewFrame();
+      if (f) {
         try {
-          const t = await f.evaluate(() => document.body ? document.body.innerText : '');
-          if (t.indexOf('REAL_VITE_RELOADED') >= 0) { reloadedText = t; break; }
+          const r = await f.evaluate(() => ({
+            text: document.body ? document.body.innerText : '',
+            color: document.getElementById('app')
+              ? getComputedStyle(document.getElementById('app')).color : ''
+          }));
+          if (r.text.indexOf('REAL_VITE_RELOADED') >= 0) {
+            reloadedText = r.text;
+            styleAfter = r.color;
+            break;
+          }
         } catch (e) {}
       }
-      if (reloadedText) break;
       await page.waitForTimeout(1000);
     }
-    check('Vite 模块变化后原位刷新生效',
-      reloadedText.indexOf('REAL_VITE_RELOADED') >= 0, reloadedText.slice(0, 100));
+    const refreshCountAfter = await page.evaluate(() => window.FTCTerminal.previewRefreshCount);
+    check('Vite 模块变化后快速刷新生效',
+      reloadedText.indexOf('REAL_VITE_RELOADED') >= 0 && refreshCountAfter > refreshCountBefore,
+      JSON.stringify({ text: reloadedText.slice(0, 100), refreshCountBefore, refreshCountAfter }));
+    check('编辑后 Vite 注入样式仍保留',
+      /rgb\(1, 2, 3\)/.test(styleAfter), styleAfter);
     check('预览不使用远程 webcontainer-api.io 页面',
       !!fetched && !/^https:\/\/[^/]*webcontainer-api\.io/i.test(fetched.previewUrl),
       fetched && fetched.previewUrl);

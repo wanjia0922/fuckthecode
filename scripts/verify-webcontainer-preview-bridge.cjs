@@ -134,7 +134,13 @@ const MARK = 'FT_PREVIEW_RENDER_OK';
     // 预览标签确实打开，并且标签指向的是本地同源地址而非外部预览域。
     const tabs = await page.evaluate(() =>
       [...document.querySelectorAll('.tabs-container .tab .label-name')].map(x => x.textContent.trim()));
-    check('预览标签已自动打开', tabs.some(t => /预览 Vite/.test(t)), JSON.stringify(tabs));
+    try {
+      await page.waitForFunction(() => [...document.querySelectorAll('.tabs-container .tab .label-name')]
+        .some(x => /预览 Vite/.test(x.textContent.trim())), null, { timeout: 10000 });
+    } catch (e) {}
+    const labeledTabs = await page.evaluate(() =>
+      [...document.querySelectorAll('.tabs-container .tab .label-name')].map(x => x.textContent.trim()));
+    check('预览标签已自动打开', labeledTabs.some(t => /预览 Vite/.test(t)), JSON.stringify(labeledTabs));
 
     // Simple Browser 的 webview 内层 iframe 受嵌套 SW / sandbox 限制，导航请求
     // 可能完全绕过 SW。另开一个顶层浏览器标签验证根 SW 预览链路确实可用。
@@ -195,6 +201,13 @@ const MARK = 'FT_PREVIEW_RENDER_OK';
         });
       };
       const frameEl = find();
+      // 模拟 Vite 运行时注入的样式：它不在 fetch 回来的 HTML 里，补丁不能删。
+      if (frameEl && frameEl.contentDocument) {
+        const style = frameEl.contentDocument.createElement('style');
+        style.setAttribute('data-vite-dev-id', '/src/App.vue');
+        style.textContent = 'h1 { color: rgb(4, 5, 6); }';
+        frameEl.contentDocument.head.appendChild(style);
+      }
       const inst = await window.FTCTerminal.ensureRuntime();
       await inst.fs.writeFile('preview-content.txt', 'FT_PREVIEW_RELOADED');
       const before = window.FTCTerminal.previewRefreshCount;
@@ -203,7 +216,9 @@ const MARK = 'FT_PREVIEW_RENDER_OK';
         before,
         after: window.FTCTerminal.previewRefreshCount,
         hadFrame: !!frameEl,
-        stillConnected: !!(frameEl && frameEl.isConnected)
+        stillConnected: !!(frameEl && frameEl.isConnected),
+        injectedStyleKept: !!(frameEl && frameEl.contentDocument &&
+          frameEl.contentDocument.querySelector('style[data-vite-dev-id]'))
       };
     });
     let reloaded = false;
@@ -227,6 +242,7 @@ const MARK = 'FT_PREVIEW_RENDER_OK';
       JSON.stringify({ before: frameUrlBefore, after: frameUrlAfter.slice(0, 140) }));
     check('刷新不销毁预览 iframe（未走 webview reload 兜底）',
       refresh.hadFrame && refresh.stillConnected, JSON.stringify(refresh));
+    check('DOM 补丁保留运行时注入样式', refresh.injectedStyleKept, JSON.stringify(refresh));
 
     check('无页面致命错误', errors.length === 0, JSON.stringify(errors.slice(0, 3)));
   } finally {

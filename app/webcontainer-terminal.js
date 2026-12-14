@@ -1249,6 +1249,33 @@
       }
     }
   }
+  // head 里常有 Vite 运行时注入的 <style data-vite-dev-id>，它不在 fetch 回来的
+  // HTML 里。按索引同步 head 会把这些样式删掉，页面就变成无样式。这里只补缺失
+  // 节点，不删除任何已有节点。
+  function nodeKey(n) {
+    return n.nodeName + '|' + String(n.outerHTML || '').slice(0, 400);
+  }
+  function mergeHeadPreserve(target, source, doc) {
+    var existing = Object.create(null);
+    for (var n = target.firstChild; n; n = n.nextSibling) {
+      if (n.nodeType === 1) existing[nodeKey(n)] = n;
+    }
+    for (var s = source.firstChild; s; s = s.nextSibling) {
+      if (s.nodeType !== 1 || s.nodeName === 'SCRIPT') continue;
+      var key = nodeKey(s), old = existing[key];
+      if (!old) {
+        old = doc.importNode(s, true);
+        target.appendChild(old);
+        existing[key] = old;
+        continue;
+      }
+      copyAttrs(old, s);
+      if (!elementChildren(old).length && !elementChildren(s).length &&
+          old.textContent !== s.textContent) {
+        old.textContent = s.textContent;
+      }
+    }
+  }
   function stampUrl(src, stamp) {
     var s = String(src || '').replace(/([?&])__ftc=\d+/g, '').replace(/[?&]$/, '');
     return s + (s.indexOf('?') >= 0 ? '&' : '?') + '__ftc=' + stamp;
@@ -1274,7 +1301,7 @@
   function patchDocument(doc, html, stamp) {
     var Parser = doc.defaultView && doc.defaultView.DOMParser || DOMParser;
     var parsed = new Parser().parseFromString(html, 'text/html');
-    if (parsed.head && doc.head) mergeChildren(doc.head, parsed.head, doc);
+    if (parsed.head && doc.head) mergeHeadPreserve(doc.head, parsed.head, doc);
     if (parsed.body && doc.body) mergeChildren(doc.body, parsed.body, doc);
     refreshScripts(doc, parsed, stamp);
   }
@@ -1306,7 +1333,7 @@
     previewRefreshTimer = setTimeout(function () {
       previewRefreshTimer = null;
       refreshPreview();
-    }, 150);
+    }, 80);
   }
 
   function focusTerminal() {
