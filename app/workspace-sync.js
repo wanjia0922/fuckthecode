@@ -451,6 +451,332 @@
     });
   }
 
+  // ---- node_modules 反向同步：容器 → 本地工作区 → 下次启动挂回容器 ----
+  // WebContainer 的 FS 是内存态，刷新页面就没了。npm install 从 CDN 拉 47MB
+  // 依赖每次都要几十秒。这里把容器里装好的 node_modules 以二进制写回用户
+  // 打开的本地文件夹，启动时若 package.json 依赖签名没变就整棵挂回容器。
+  var DEPS_DIR = 'node_modules';
+  var DEPS_MANIFEST = '.ftc-deps-manifest.json';
+  var DEPS_VERSION = 1;
+  var DEPS_MAX_FILES = 20000;
+  var DEPS_MAX_FILE = 128 * 1024 * 1024;
+  var DEPS_MAX_TOTAL = 1024 * 1024 * 1024;
+  var depsCacheKey = '';
+  var depsRestorePromise = null;
+
+  function hashText(text) {
+    var h = 2166136261 >>> 0;
+    var s = String(text || '');
+    for (var i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return ('00000000' + h.toString(16)).slice(-8);
+  }
+
+  // 多根工作区里只有含 package.json 的根是项目本体，依赖必须写回这个根。
+  function currentMainHandle() {
+    return currentWorkspaceNames().then(function (names) {
+      return readAllHandles().then(function (dirs) {
+        var active = activeHandles(dirs, names);
+        if (!active.length) return null;
+        return Promise.all(active.map(function (d) {
+          return d.handle.getFileHandle('package.json').then(function () { return d; })
+            .catch(function () { return null; });
+        })).then(function (list) {
+          return list.filter(Boolean)[0] || active[0];
+        });
+      });
+    });
+  }
+
+  function readHandleText(handle, name) {
+    return handle.getFileHandle(name).then(function (h) { return h.getFile(); })
+      .then(function (f) { return f.text(); }).catch(function () { return ''; });
+  }
+
+  // 签名只看真正影响依赖树的字段，scripts 改动不该让 47MB 缓存失效。
+  function depsSignature(handle) {
+    return readHandleText(handle, 'package.json').then(function (pkgText) {
+      return readHandleText(handle, 'package-lock.json').then(function (lockText) {
+        var deps;
+        try {
+          var p = JSON.parse(pkgText);
+          deps = {
+            dependencies: p.dependencies || {},
+            devDependencies: p.devDependencies || {},
+            optionalDependencies: p.optionalDependencies || {}
+          };
+        } catch (e) { deps = { raw: pkgText }; }
+        return hashText(JSON.stringify(deps) + '\n' + lockText);
+      });
+    });
+  }
+
+  function walkContainerDeps(fs, onProgress) {
+    var files = [];
+    var stats = { files: 0, bytes: 0, symlinks: 0, skipped: 0 };
+    function walk(dir, rel) {
+      return fs.readdir(dir, { withFileTypes: true, encoding: 'utf8' }).then(function (entries) {
+        var jobs = [];
+        entries.forEach(function (e) {
+          var name = e.name;
+          var p = (dir === '/' ? '' : dir) + '/' + name;
+          var r = rel ? rel + '/' + name : name;
+          var isDir = typeof e.isDirectory === 'function' && e.isDirectory();
+          var isSym = typeof e.isSymbolicLink === 'function' && e.isSymbolicLink();
+          if (isSym) { stats.symlinks++; return; }
+          if (isDir) {
+            if (stats.files < DEPS_MAX_FILES) jobs.push(walk(p, r));
+            return;
+          }
+          if (stats.files >= DEPS_MAX_FILES || stats.bytes >= DEPS_MAX_TOTAL) return;
+          jobs.push(fs.readFile(p).then(function (data) {
+            var buf = data instanceof Uint8Array ? data : new TextEncoder().encode(String(data));
+            if (buf.byteLength > DEPS_MAX_FILE) { stats.skipped++; return; }
+            stats.files++;
+            stats.bytes += buf.byteLength;
+            files.push({ path: r, bytes: buf });
+            if (onProgress && stats.files % 100 === 0) onProgress(stats);
+          }).catch(function () { stats.skipped++; }));
+        });
+        return Promise.all(jobs);
+      }).catch(function () { /* 单个目录读失败跳过 */ });
+    }
+    return walk('/' + DEPS_DIR, '').then(function () { return { files: files, stats: stats }; });
+  }
+
+  function writeDepsTree(rootHandle, files, onProgress) {
+    var dirs = Object.create(null);
+    files.forEach(function (f) {
+      var parts = f.path.split('/');
+      parts.pop();
+      var cur = '';
+      parts.forEach(function (part) {
+        cur = cur ? cur + '/' + part : part;
+        dirs[cur] = true;
+      });
+    });
+    var paths = Object.keys(dirs).sort(function (a, b) { return a.length - b.length; });
+    var dirHandles = Object.create(null);
+    var chain = Promise.resolve();
+    paths.forEach(function (path) {
+      chain = chain.then(function () {
+        var cut = path.lastIndexOf('/');
+        var parent = cut < 0 ? rootHandle : dirHandles[path.slice(0, cut)];
+        return parent.getDirectoryHandle(path.slice(cut + 1), { create: true })
+          .then(function (h) { dirHandles[path] = h; });
+      });
+    });
+    return chain.then(function () {
+      var i = 0;
+      function next() {
+        if (i >= files.length) return Promise.resolve();
+        var f = files[i++];
+        var cut = f.path.lastIndexOf('/');
+        var parent = cut < 0 ? rootHandle : dirHandles[f.path.slice(0, cut)];
+        var name = cut < 0 ? f.path : f.path.slice(cut + 1);
+        return parent.getFileHandle(name, { create: true }).then(function (fh) {
+          return fh.createWritable();
+        }).then(function (w) {
+          return w.write(f.bytes).then(function () { return w.close(); });
+        }).then(function () {
+          if (onProgress && i % 100 === 0) onProgress({ files: i, total: files.length });
+          return next();
+        });
+      }
+      return next();
+    });
+  }
+
+  function saveDepsToWorkspace(wc, opts) {
+    opts = opts || {};
+    if (!wc || !wc.fs) return Promise.reject(new Error('运行时未就绪'));
+    var rootHandle = null;
+    var sig = '';
+    return currentMainHandle().then(function (d) {
+      if (!d) throw new Error('没有打开的工作区文件夹，无法保存 node_modules');
+      rootHandle = d.handle;
+      if (!rootHandle.queryPermission) return null;
+      return rootHandle.queryPermission({ mode: 'readwrite' }).catch(function () { return null; });
+    }).then(function (perm) {
+      if (perm === 'denied') throw new Error('工作区目录没有写权限。请 File > Open Folder 重新选择并授权。');
+      // 本地已经有真实 npm install 装的 node_modules 时不要覆盖：那里面是
+      // win32-x64 的 native 二进制，被容器的 WASM 版覆盖会毁掉本机开发环境。
+      // 只有带我们 manifest 的目录（说明是缓存）或显式 force 才允许重写。
+      if (!opts.force) {
+        return rootHandle.getDirectoryHandle(DEPS_DIR).then(function () {
+          return rootHandle.getFileHandle(DEPS_MANIFEST).then(function () { return 'managed'; })
+            .catch(function () { return 'foreign'; });
+        }).catch(function () { return 'none'; });
+      }
+      return 'force';
+    }).then(function (state) {
+      if (state === 'foreign') {
+        throw new Error('本地 node_modules 已存在且不是本工具缓存，为保护本机依赖未覆盖。确认后可在终端执行 ftc-deps-save --force。');
+      }
+      return depsSignature(rootHandle);
+    }).then(function (s) {
+      sig = s;
+      return walkContainerDeps(wc.fs, opts.onProgress);
+    }).then(function (res) {
+      if (!res.files.length) throw new Error('容器里没有 node_modules，先执行 npm install');
+      // 先删旧缓存再写，避免改版本后残留旧文件。manifest 最后写，
+      // 中途失败不会留下"看起来有效"的缓存。
+      return rootHandle.removeEntry(DEPS_DIR, { recursive: true }).catch(function () {})
+        .then(function () { return rootHandle.getDirectoryHandle(DEPS_DIR, { create: true }); })
+        .then(function (dir) { return writeDepsTree(dir, res.files, opts.onProgress); })
+        .then(function () {
+          var meta = {
+            version: DEPS_VERSION, signature: sig, files: res.stats.files,
+            bytes: res.stats.bytes, symlinks: res.stats.symlinks, at: Date.now()
+          };
+          return rootHandle.getFileHandle(DEPS_MANIFEST, { create: true }).then(function (h) {
+            return h.createWritable();
+          }).then(function (w) {
+            return w.write(JSON.stringify(meta, null, 2)).then(function () { return w.close(); });
+          }).then(function () {
+            depsCacheKey = '';
+            return {
+              saved: true, root: rootHandle.name, files: res.stats.files,
+              bytes: res.stats.bytes, signature: sig
+            };
+          });
+        });
+    }).catch(function (e) {
+      if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) {
+        throw new Error('浏览器拒绝写入工作区目录。请 File > Open Folder 重新选择并授权。');
+      }
+      throw e;
+    });
+  }
+
+  function readHandleDeps(dirHandle, onProgress) {
+    var files = [];
+    var stats = { files: 0, bytes: 0, skipped: 0 };
+    function walk(dir, rel) {
+      return new Promise(function (resolve, reject) {
+        var iter = dir.entries ? dir.entries() : null;
+        if (!iter) { resolve(); return; }
+        function next() {
+          iter.next().then(function (r) {
+            if (r.done) { resolve(); return; }
+            var name = r.value[0];
+            var h = r.value[1];
+            var p = rel ? rel + '/' + name : name;
+            if (h.kind === 'directory') {
+              if (stats.files < DEPS_MAX_FILES) walk(h, p).then(next, next);
+              else next();
+              return;
+            }
+            if (stats.files >= DEPS_MAX_FILES || stats.bytes >= DEPS_MAX_TOTAL) { next(); return; }
+            h.getFile().then(function (f) {
+              if (f.size > DEPS_MAX_FILE) { stats.skipped++; return null; }
+              return f.arrayBuffer();
+            }).then(function (buf) {
+              if (buf) {
+                files.push({ path: p, bytes: new Uint8Array(buf) });
+                stats.files++;
+                stats.bytes += buf.byteLength;
+              }
+              if (onProgress && stats.files % 100 === 0) onProgress(stats);
+              next();
+            }).catch(function () { stats.skipped++; next(); });
+          }).catch(reject);
+        }
+        next();
+      });
+    }
+    return dirHandle.getDirectoryHandle(DEPS_DIR).then(function (dir) {
+      return walk(dir, '');
+    }).catch(function (e) {
+      if (e && e.name === 'NotFoundError') return null;
+      throw e;
+    }).then(function (r) { return r || { files: files, stats: stats }; });
+  }
+
+  function treeFromDeps(files) {
+    var tree = {};
+    files.forEach(function (f) {
+      var parts = f.path.split('/');
+      var node = tree;
+      for (var i = 0; i < parts.length - 1; i++) {
+        if (!node[parts[i]]) node[parts[i]] = { directory: {} };
+        node = node[parts[i]].directory;
+      }
+      node[parts[parts.length - 1]] = { file: { contents: f.bytes } };
+    });
+    return tree;
+  }
+
+  function restoreDepsToWorkspace(wc, opts) {
+    opts = opts || {};
+    if (!wc || !wc.fs) return Promise.reject(new Error('运行时未就绪'));
+    var key = workspaceKey();
+    if (depsCacheKey === key && !opts.force) {
+      return Promise.resolve({ restored: false, reason: 'already', signature: '' });
+    }
+    if (depsRestorePromise) return depsRestorePromise;
+    var rootHandle = null;
+    var sig = '';
+    depsRestorePromise = currentMainHandle().then(function (d) {
+      if (!d) return { restored: false, reason: 'no-workspace' };
+      rootHandle = d.handle;
+      return depsSignature(rootHandle);
+    }).then(function (s) {
+      if (!rootHandle) return { restored: false, reason: 'no-workspace' };
+      sig = s;
+      return rootHandle.getFileHandle(DEPS_MANIFEST).then(function (h) { return h.getFile(); })
+        .then(function (f) { return f.text(); }).then(function (t) { return JSON.parse(t); })
+        .catch(function () { return null; });
+    }).then(function (meta) {
+      if (!rootHandle) return { restored: false, reason: 'no-workspace' };
+      if (!meta || meta.version !== DEPS_VERSION) return { restored: false, reason: 'no-cache', signature: sig };
+      if (meta.signature !== sig) {
+        return { restored: false, reason: 'stale', signature: sig, cached: meta.signature };
+      }
+      if (!opts.force) {
+        return wc.fs.readdir('/' + DEPS_DIR, { encoding: 'utf8' }).then(function (names) {
+          return names.length ? { restored: false, reason: 'present', signature: sig } : null;
+        }).catch(function () { return null; });
+      }
+      return null;
+    }).then(function (early) {
+      if (early) return early;
+      return readHandleDeps(rootHandle, opts.onProgress).then(function (res) {
+        if (!res.files.length) return { restored: false, reason: 'empty-cache', signature: sig };
+        return wc.mount({ node_modules: { directory: treeFromDeps(res.files) } }).then(function () {
+          depsCacheKey = key;
+          return {
+            restored: true, root: rootHandle.name, files: res.stats.files,
+            bytes: res.stats.bytes, signature: sig
+          };
+        });
+      });
+    }).catch(function (e) {
+      return { restored: false, reason: 'error', error: String((e && e.message) || e), signature: sig };
+    }).then(function (r) {
+      depsRestorePromise = null;
+      return r;
+    });
+    return depsRestorePromise;
+  }
+
+  function depsInfo() {
+    return currentMainHandle().then(function (d) {
+      if (!d) return null;
+      return depsSignature(d.handle).then(function (sig) {
+        return d.handle.getFileHandle(DEPS_MANIFEST).then(function (h) { return h.getFile(); })
+          .then(function (f) { return f.text(); }).then(function (t) {
+            var meta = JSON.parse(t);
+            return { root: d.handle.name, signature: sig, meta: meta, fresh: meta.signature === sig };
+          }).catch(function () {
+            return { root: d.handle.name, signature: sig, meta: null, fresh: false };
+          });
+      });
+    });
+  }
+
   function syncChanged(wc) {
     if (!wc || !wc.fs) return Promise.resolve(0);
     var previous = treeCache && treeCache.tree;
@@ -500,6 +826,10 @@
     autoSyncTo: autoSyncTo,
     syncChanged: syncChanged,
     writeFileTo: writeFileTo,
+    saveDepsToWorkspace: saveDepsToWorkspace,
+    restoreDepsToWorkspace: restoreDepsToWorkspace,
+    depsInfo: depsInfo,
+    currentMainHandle: currentMainHandle,
     startLiveSync: startLiveSync,
     stopLiveSync: stopLiveSync,
     diffTrees: diffTrees,

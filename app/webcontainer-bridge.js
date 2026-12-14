@@ -347,6 +347,22 @@
       wait(240000).then(function () { return -1; })
     ]);
     if (code !== 0) log('\x1b[33mnpm install 退出码 ' + code + '，仍尝试启动项目\x1b[0m\n');
+    // 装完立刻写回本地工作区，下次刷新页面直接挂回容器，不再从 CDN 重下。
+    if (code === 0) {
+      var sync = window.FTCWorkspaceSync;
+      if (sync && sync.saveDepsToWorkspace) {
+        try {
+          var r = await sync.saveDepsToWorkspace(inst, {
+            onProgress: function (s) {
+              log('\r\x1b[2K\x1b[2m  正在缓存依赖 ' + (s.files || 0) + ' 个文件…\x1b[0m', true);
+            }
+          });
+          log('\r\x1b[2K\x1b[2m✓ 依赖已缓存到本地工作区（' + r.files + ' 个文件），下次启动免安装\x1b[0m\n');
+        } catch (e) {
+          log('\x1b[33m[提示] 依赖缓存跳过：' + ((e && e.message) || e) + '\x1b[0m\n');
+        }
+      }
+    }
   }
 
   async function run() {

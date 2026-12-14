@@ -233,6 +233,18 @@
           ? sync.autoSyncTo(wc).catch(function () { return null; })
           : Promise.resolve(null);
         return auto.then(function (info) {
+          // 上次装好的 node_modules 还留在本地工作区且依赖签名一致时，整棵挂回
+          // 容器。省掉每次刷新页面都从 CDN 重下依赖。失败不影响项目文件挂载。
+          if (sync && typeof sync.restoreDepsToWorkspace === 'function') {
+            return sync.restoreDepsToWorkspace(wc).then(function (deps) {
+              if (deps && deps.restored && window.__ftcDepsNotice) {
+                window.__ftcDepsNotice(deps);
+              }
+              return info;
+            }).catch(function () { return info; });
+          }
+          return info;
+        }).then(function (info) {
           // 编辑器保存后由 workspace-sync 差量写入容器，点击运行时不必再全量扫描。
           if (sync && typeof sync.startLiveSync === 'function') sync.startLiveSync(wc);
           // boot 的 autoSyncTo 可能在 start() 的定时检查里已经完成，本次返回 null。
@@ -673,7 +685,8 @@
   var fsWatchers = [];
   var COMMANDS = ['cd', 'ls', 'cat', 'mkdir', 'touch', 'write', 'mv', 'rm',
     'watch', 'unwatch', 'pwd', 'ps', 'npm', 'node', 'npx',
-    'ftc-sync', 'ftc-preview', 'clear', 'help'];
+    'ftc-sync', 'ftc-deps-save', 'ftc-deps-restore', 'ftc-deps-status',
+    'ftc-preview', 'clear', 'help'];
   // 所有路径都从这里解析：绝对路径以 / 开头；其它相对当前 cwd。
   function resolvePath(value) {
     var p = String(value == null || value === '' ? '.' : value).trim();
@@ -806,6 +819,9 @@
       writeln('  npm run start         运行工作区入口（package.json / index.js）');
       writeln('  node <file>           运行 JS（例如 node index.js）');
       writeln('  ftc-sync              从编辑器工作区重新同步文件到容器');
+      writeln('  ftc-deps-save         把容器 node_modules 写回本地工作区（下次免安装）');
+      writeln('  ftc-deps-restore      从本地工作区把 node_modules 挂回容器');
+      writeln('  ftc-deps-status       查看依赖缓存状态');
       writeln('  ftc-preview           打开/刷新本地同源预览（绕开跨域预览 SW）');
       writeln('  clear                 清屏');
       writeln('  Ctrl+L                清屏');
@@ -861,9 +877,85 @@
         prompt();
         return;
       }
+      if (cmd === 'ftc-deps-save' || cmd === 'ftc-deps-restore' || cmd === 'ftc-deps-status') {
+        var dsync = window.FTCWorkspaceSync;
+        if (!dsync || !dsync.saveDepsToWorkspace) {
+          writeln('\x1b[31m工作区依赖同步模块未加载\x1b[0m'); prompt(); return;
+        }
+        if (cmd === 'ftc-deps-status') {
+          var dinfo = await dsync.depsInfo();
+          if (!dinfo) writeln('\x1b[33m没有打开的工作区文件夹\x1b[0m');
+          else if (!dinfo.meta) writeln('\x1b[33m没有依赖缓存。执行一次 npm install 后会自动写入。\x1b[0m');
+          else writeln('\x1b[32m✓ 依赖缓存：' + dinfo.root + '（' + dinfo.meta.files + ' 个文件 / ' +
+            (dinfo.meta.bytes / 1048576).toFixed(1) + ' MB）' +
+            (dinfo.fresh ? '，签名一致' : '\x1b[33m，依赖已变化，下次安装后更新\x1b[32m') + '\x1b[0m');
+          prompt();
+          return;
+        }
+        var force = args.indexOf('--force') >= 0;
+        var started = Date.now();
+        var lastReport = 0;
+        var progress = function (s) {
+          var now = Date.now();
+          if (now - lastReport < 700) return;
+          lastReport = now;
+          var done = s.files || 0;
+          var total = s.total || 0;
+          write('\r\x1b[2K\x1b[2m  已处理 ' + done + (total ? '/' + total : '') + ' 个文件…\x1b[0m');
+        };
+        writeln(cmd === 'ftc-deps-save'
+          ? '正在把容器 node_modules 写入本地工作区…'
+          : '正在从本地工作区挂载 node_modules 到容器…');
+        try {
+          var dres = cmd === 'ftc-deps-save'
+            ? await dsync.saveDepsToWorkspace(inst, { force: force, onProgress: progress })
+            : await dsync.restoreDepsToWorkspace(inst, { force: force, onProgress: progress });
+          if (cmd === 'ftc-deps-save') {
+            writeln('\r\x1b[2K\x1b[32m✓ 已写入 ' + dres.root + '：' + dres.files + ' 个文件 / ' +
+              (dres.bytes / 1048576).toFixed(1) + ' MB（' +
+              ((Date.now() - started) / 1000).toFixed(1) + 's）\x1b[0m');
+          } else if (dres.restored) {
+            writeln('\r\x1b[2K\x1b[32m✓ 已从本地挂载 ' + dres.files + ' 个依赖文件，无需 npm install\x1b[0m');
+          } else {
+            writeln('\r\x1b[2K\x1b[33m' + ({
+              'no-workspace': '没有打开的工作区文件夹',
+              'no-cache': '本地没有依赖缓存，先执行 npm install',
+              'stale': '依赖签名已变化，需要重新 npm install',
+              'present': '容器里已有 node_modules，未重复挂载（--force 强制覆盖）',
+              'empty-cache': '本地依赖缓存为空',
+              'already': '本次会话已经恢复过依赖',
+              'error': '恢复失败：' + dres.error
+            }[dres.reason] || ('未恢复：' + dres.reason)) + '\x1b[0m');
+          }
+        } catch (de) {
+          writeln('\r\x1b[2K\x1b[31m' + ((de && de.message) || de) + '\x1b[0m');
+        }
+        prompt();
+        return;
+      }
       if (cmd === 'node' && !args.length) args = ['index.js'];
-      var timeout = cmd === 'npm' && args[0] === 'install' ? 180000 : 60000;
-      await runProcess(cmd, args, timeout);
+      var isInstall = cmd === 'npm' && (args[0] === 'install' || args[0] === 'i' || args[0] === 'add');
+      var timeout = isInstall ? 180000 : 60000;
+      var exitCode = await runProcess(cmd, args, timeout);
+      // 装完立刻把依赖写回本地工作区：下次刷新页面直接从本地挂回容器，
+      // 不用再从 CDN 重下。失败只提示，不影响本次安装结果。
+      if (exitCode === 0 && isInstall) {
+        var sd = window.FTCWorkspaceSync;
+        if (sd && sd.saveDepsToWorkspace) {
+          try {
+            var sr = await sd.saveDepsToWorkspace(inst, {
+              onProgress: function (s) {
+                write('\r\x1b[2K\x1b[2m  正在缓存依赖 ' + (s.files || 0) + ' 个文件…\x1b[0m');
+              }
+            });
+            write('\r\x1b[2K');
+            writeln('\x1b[2m✓ 依赖已缓存到本地工作区（' + sr.files + ' 个文件），下次启动免安装\x1b[0m');
+          } catch (se) {
+            write('\r\x1b[2K');
+            writeln('\x1b[33m[提示] 依赖缓存跳过：' + ((se && se.message) || se) + '\x1b[0m');
+          }
+        }
+      }
     } catch (e) {
       writeln('\x1b[31m' + (e && e.message || e) + '\x1b[0m');
     }

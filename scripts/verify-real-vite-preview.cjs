@@ -120,6 +120,25 @@ const cacheToken = (workbenchHtml.match(/TOKEN\s*=\s*'([^']+)'/) || [])[1] || ''
     }));
     check('真实 npm run dev 启动后本地预览桥就绪', bridgeReady, JSON.stringify(bridgeState));
 
+    // npm install 完成后应自动把容器 node_modules 写回本地工作区。
+    const depsCache = await page.evaluate(async () => {
+      const info = await window.FTCWorkspaceSync.depsInfo();
+      let localNm = false, viteBin = false;
+      try {
+        const root = await navigator.storage.getDirectory();
+        const proj = await root.getDirectoryHandle('REAL_VITE_E2E');
+        await proj.getDirectoryHandle('node_modules'); localNm = true;
+        const dotbin = await proj.getDirectoryHandle('node_modules').then(d => d.getDirectoryHandle('.bin'));
+        await dotbin.getFileHandle('vite'); viteBin = true;
+      } catch (e) {}
+      return { info: info, localNm: localNm, viteBin: viteBin };
+    });
+    check('真实 npm install 后依赖自动写回本地工作区',
+      !!(depsCache.info && depsCache.info.meta && depsCache.info.meta.files > 100 &&
+        depsCache.localNm && depsCache.viteBin),
+      JSON.stringify({ files: depsCache.info && depsCache.info.meta && depsCache.info.meta.files,
+        localNm: depsCache.localNm, viteBin: depsCache.viteBin }));
+
     let fetched = null;
     try {
       fetched = await page.evaluate(async () => {
