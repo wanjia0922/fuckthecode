@@ -54,9 +54,18 @@
 
   // 只认元素"自身"的动作标签，绝不读容器 textContent —— 否则任何嵌在
   // "No Folder Opened / Open Folder" 说明面板里的控件都会被误伤（设置按钮等）。
+  function isRecentEntry(el) {
+    // Welcome 的 Recent 项 aria-label 是 "Open folder <name> with path <path>"，
+    // 点击它应该打开历史工作区，而不是重新选文件夹。
+    var aria = el && el.getAttribute ? (el.getAttribute('aria-label') || '') : '';
+    if (/\bwith path\b/i.test(aria)) return true;
+    return !!(el && el.closest && el.closest('.recently-opened li'));
+  }
+
   function isOpenFolderAction(el) {
     if (!el || el.nodeType !== 1) return false;
     var aria = el.getAttribute('aria-label') || '';
+    if (isRecentEntry(el)) return false;
     if (/open folder settings/i.test(aria) || /add folder to workspace/i.test(aria)) return false;
     // 自身 aria-label 以 Open Folder / Open a folder 开头即可（允许快捷键后缀等）。
     // 已排除 Settings / Add Folder to Workspace，不会误伤设置类入口。
@@ -82,7 +91,8 @@
       // 先做宽匹配：元素自身 aria-label 命中即可，不限制标签类型。
       // 这样侧边栏 <button>、Welcome <a>、菜单 <li> 都能覆盖。
       if (aria && /^open\s+(a\s+)?folder\b/i.test(aria) &&
-          !/open folder settings/i.test(aria) && !/add folder to workspace/i.test(aria)) {
+          !/open folder settings/i.test(aria) && !/add folder to workspace/i.test(aria) &&
+          !isRecentEntry(node)) {
         action = node; break;
       }
       // 再按按钮级元素 + 自身短文本匹配（无 aria-label 的 monaco-button）。
