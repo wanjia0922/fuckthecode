@@ -40,7 +40,7 @@ const cacheToken = (workbenchHtml.match(/TOKEN\s*=\s*'([^']+)'/) || [])[1] || ''
       const w = await h.createWritable();
       await w.write(JSON.stringify({
         name: 'deps-sync-e2e', version: '1.0.0', private: true, type: 'module',
-        scripts: { dev: 'node app.js' },
+        scripts: { dev: 'node app.js', tool: 'fakepkg' },
         dependencies: { fakepkg: '1.0.0' }
       }));
       await w.close();
@@ -75,8 +75,16 @@ const cacheToken = (workbenchHtml.match(/TOKEN\s*=\s*'([^']+)'/) || [])[1] || ''
       const inst = await window.FTCTerminal.ensureRuntime();
       const bin = new Uint8Array([0, 1, 2, 255, 254, 0, 65, 66]);
       await inst.fs.mkdir('/node_modules/fakepkg/lib', { recursive: true });
-      await inst.fs.writeFile('/node_modules/fakepkg/package.json', '{"name":"fakepkg","version":"1.0.0"}');
+      await inst.fs.mkdir('/node_modules/.bin', { recursive: true });
+      await inst.fs.mkdir('/node_modules/fakepkg/bin', { recursive: true });
+      await inst.fs.writeFile('/node_modules/fakepkg/package.json',
+        '{"name":"fakepkg","version":"1.0.0","bin":{"fakepkg":"bin/fakepkg.js"}}');
       await inst.fs.writeFile('/node_modules/fakepkg/lib/data.bin', bin);
+      await inst.fs.writeFile('/node_modules/fakepkg/bin/fakepkg.js',
+        '#!/usr/bin/env node\nconsole.log("FAKE_BIN_OK");\n');
+      // fs.readdir 不暴露符号链接，npm 的 .bin 链接会被读成目标文件内容。
+      await inst.fs.writeFile('/node_modules/.bin/fakepkg',
+        '#!/usr/bin/env node\nconsole.log("FAKE_BIN_OK");\n');
       await inst.fs.writeFile('/node_modules/.package-lock.json', '{"lockfileVersion":3}');
       return { bin: Array.from(bin) };
     });
@@ -129,6 +137,32 @@ const cacheToken = (workbenchHtml.match(/TOKEN\s*=\s*'([^']+)'/) || [])[1] || ''
     });
     check('挂回后二进制内容一致', JSON.stringify(roundTrip) === JSON.stringify(seeded.bin),
       JSON.stringify(roundTrip));
+
+    // .bin 必须在恢复时用 symlink 节点重建，并给目标补可执行位，
+    // 否则 npm run dev 会报 jsh: permission denied: vite。
+    const binCheck = await page.evaluate(async () => {
+      const inst = await window.FTCTerminal.ensureRuntime();
+      const run = async (cmd, args) => {
+        const p = await inst.spawn(cmd, args, { output: true });
+        let text = '';
+        const reader = p.output.getReader();
+        (async () => {
+          for (;;) { const r = await reader.read(); if (r.done) break; text += r.value; }
+        })();
+        const code = await Promise.race([
+          p.exit,
+          new Promise(r => setTimeout(() => { p.kill(); r(-1); }, 20000))
+        ]);
+        return { code, text: text.slice(0, 200) };
+      };
+      const direct = await run('./node_modules/.bin/fakepkg', []);
+      const viaNpm = await run('npm', ['run', 'tool']);
+      return { direct, viaNpm };
+    });
+    check('恢复后 .bin 链接可执行', binCheck.direct.code === 0 &&
+      binCheck.direct.text.indexOf('FAKE_BIN_OK') >= 0, JSON.stringify(binCheck.direct));
+    check('npm run 能调用恢复的 bin', binCheck.viaNpm.code === 0 &&
+      binCheck.viaNpm.text.indexOf('FAKE_BIN_OK') >= 0, JSON.stringify(binCheck.viaNpm));
 
     // 改 package.json 依赖后签名失效，不应再挂旧缓存。
     const stale = await page.evaluate(async () => {

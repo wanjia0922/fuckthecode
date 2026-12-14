@@ -457,7 +457,7 @@
   // 打开的本地文件夹，启动时若 package.json 依赖签名没变就整棵挂回容器。
   var DEPS_DIR = 'node_modules';
   var DEPS_MANIFEST = '.ftc-deps-manifest.json';
-  var DEPS_VERSION = 1;
+  var DEPS_VERSION = 2;
   var DEPS_MAX_FILES = 20000;
   var DEPS_MAX_FILE = 128 * 1024 * 1024;
   var DEPS_MAX_TOTAL = 1024 * 1024 * 1024;
@@ -546,6 +546,65 @@
     return walk('/' + DEPS_DIR, '').then(function () { return { files: files, stats: stats }; });
   }
 
+  // WebContainer 的 fs.readdir 不暴露 isSymbolicLink()，npm install 生成的
+  // node_modules/.bin/* 会被当成普通文件读回，写回本地再挂回容器时就丢了
+  // 可执行位，npm run dev 直接报 "jsh: permission denied: vite"。
+  // 这里从各包的 package.json#bin 反推出 .bin 符号链接，缓存里只存链接元信息，
+  // 挂回时用 WebContainer 的 symlink 节点重建，再 chmod 目标文件恢复执行位。
+  function analyzeDepsLinks(files) {
+    var byPath = Object.create(null);
+    files.forEach(function (f) { byPath[f.path] = f; });
+    var links = [];
+    var executables = [];
+    var skip = Object.create(null);
+    var decoder = typeof TextDecoder !== 'undefined' ? new TextDecoder() : null;
+    files.forEach(function (f) {
+      if (!/^(?:@[^/]+\/[^/]+\/|[^/]+\/)package\.json$/.test(f.path)) return;
+      var txt = decoder ? decoder.decode(f.bytes) : String.fromCharCode.apply(null, f.bytes);
+      var pkg;
+      try { pkg = JSON.parse(txt); } catch (e) { return; }
+      var bin = pkg && pkg.bin;
+      if (!bin) return;
+      var bins = typeof bin === 'string' ? {} : bin;
+      if (typeof bin === 'string') {
+        var nm = String(pkg.name || '').split('/').pop();
+        if (nm) bins[nm] = bin;
+      }
+      var pkgDir = f.path.slice(0, -'/package.json'.length);
+      Object.keys(bins).forEach(function (name) {
+        var target = String(bins[name] || '').replace(/^\.?\//, '');
+        if (!name || !target || /[/\\]/.test(name)) return;
+        var linkPath = '.bin/' + name;
+        var rel = '../' + pkgDir + '/' + target;
+        if (!byPath[linkPath]) return;
+        skip[linkPath] = true;
+        links.push({ path: linkPath, target: rel });
+        executables.push(DEPS_DIR + '/' + pkgDir + '/' + target);
+      });
+    });
+    return { links: links, executables: executables, skip: skip };
+  }
+
+  function chmodDeps(wc, paths) {
+    paths = (paths || []).filter(function (p, i, a) { return p && a.indexOf(p) === i; });
+    if (!paths.length || !wc || !wc.spawn) return Promise.resolve(0);
+    var batch = 40;
+    var done = 0;
+    var chain = Promise.resolve();
+    for (var i = 0; i < paths.length; i += batch) {
+      (function (chunk) {
+        chain = chain.then(function () {
+          return wc.spawn('chmod', ['+x'].concat(chunk), { output: false }).then(function (p) {
+            return p.exit;
+          }).then(function (code) {
+            if (code === 0) done += chunk.length;
+          }).catch(function () {});
+        });
+      })(paths.slice(i, i + batch));
+    }
+    return chain.then(function () { return done; });
+  }
+
   function writeDepsTree(rootHandle, files, onProgress) {
     var dirs = Object.create(null);
     files.forEach(function (f) {
@@ -621,15 +680,18 @@
       return walkContainerDeps(wc.fs, opts.onProgress);
     }).then(function (res) {
       if (!res.files.length) throw new Error('容器里没有 node_modules，先执行 npm install');
+      var linkInfo = analyzeDepsLinks(res.files);
+      var writeFiles = res.files.filter(function (f) { return !linkInfo.skip[f.path]; });
       // 先删旧缓存再写，避免改版本后残留旧文件。manifest 最后写，
       // 中途失败不会留下"看起来有效"的缓存。
       return rootHandle.removeEntry(DEPS_DIR, { recursive: true }).catch(function () {})
         .then(function () { return rootHandle.getDirectoryHandle(DEPS_DIR, { create: true }); })
-        .then(function (dir) { return writeDepsTree(dir, res.files, opts.onProgress); })
+        .then(function (dir) { return writeDepsTree(dir, writeFiles, opts.onProgress); })
         .then(function () {
           var meta = {
-            version: DEPS_VERSION, signature: sig, files: res.stats.files,
-            bytes: res.stats.bytes, symlinks: res.stats.symlinks, at: Date.now()
+            version: DEPS_VERSION, signature: sig, files: writeFiles.length,
+            bytes: res.stats.bytes, symlinks: linkInfo.links.length,
+            links: linkInfo.links, executables: linkInfo.executables, at: Date.now()
           };
           return rootHandle.getFileHandle(DEPS_MANIFEST, { create: true }).then(function (h) {
             return h.createWritable();
@@ -638,8 +700,8 @@
           }).then(function () {
             depsCacheKey = '';
             return {
-              saved: true, root: rootHandle.name, files: res.stats.files,
-              bytes: res.stats.bytes, signature: sig
+              saved: true, root: rootHandle.name, files: writeFiles.length,
+              links: linkInfo.links.length, bytes: res.stats.bytes, signature: sig
             };
           });
         });
@@ -695,7 +757,7 @@
     }).then(function (r) { return r || { files: files, stats: stats }; });
   }
 
-  function treeFromDeps(files) {
+  function treeFromDeps(files, links) {
     var tree = {};
     files.forEach(function (f) {
       var parts = f.path.split('/');
@@ -705,6 +767,15 @@
         node = node[parts[i]].directory;
       }
       node[parts[parts.length - 1]] = { file: { contents: f.bytes } };
+    });
+    (links || []).forEach(function (l) {
+      var parts = l.path.split('/');
+      var node = tree;
+      for (var i = 0; i < parts.length - 1; i++) {
+        if (!node[parts[i]]) node[parts[i]] = { directory: {} };
+        node = node[parts[i]].directory;
+      }
+      node[parts[parts.length - 1]] = { file: { symlink: l.target } };
     });
     return tree;
   }
@@ -719,6 +790,7 @@
     if (depsRestorePromise) return depsRestorePromise;
     var rootHandle = null;
     var sig = '';
+    var depsMeta = null;
     depsRestorePromise = currentMainHandle().then(function (d) {
       if (!d) return { restored: false, reason: 'no-workspace' };
       rootHandle = d.handle;
@@ -731,6 +803,7 @@
         .catch(function () { return null; });
     }).then(function (meta) {
       if (!rootHandle) return { restored: false, reason: 'no-workspace' };
+      depsMeta = meta;
       if (!meta || meta.version !== DEPS_VERSION) return { restored: false, reason: 'no-cache', signature: sig };
       if (meta.signature !== sig) {
         return { restored: false, reason: 'stale', signature: sig, cached: meta.signature };
@@ -745,13 +818,17 @@
       if (early) return early;
       return readHandleDeps(rootHandle, opts.onProgress).then(function (res) {
         if (!res.files.length) return { restored: false, reason: 'empty-cache', signature: sig };
-        return wc.mount({ node_modules: { directory: treeFromDeps(res.files) } }).then(function () {
-          depsCacheKey = key;
-          return {
-            restored: true, root: rootHandle.name, files: res.stats.files,
-            bytes: res.stats.bytes, signature: sig
-          };
-        });
+        return wc.mount({ node_modules: { directory: treeFromDeps(res.files, depsMeta && depsMeta.links) } })
+          .then(function () {
+            return chmodDeps(wc, depsMeta && depsMeta.executables).then(function (chmodded) {
+              depsCacheKey = key;
+              return {
+                restored: true, root: rootHandle.name, files: res.stats.files,
+                bytes: res.stats.bytes, signature: sig, chmodded: chmodded,
+                links: (depsMeta && depsMeta.links || []).length
+              };
+            });
+          });
       });
     }).catch(function (e) {
       return { restored: false, reason: 'error', error: String((e && e.message) || e), signature: sig };

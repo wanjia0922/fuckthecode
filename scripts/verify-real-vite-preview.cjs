@@ -123,21 +123,28 @@ const cacheToken = (workbenchHtml.match(/TOKEN\s*=\s*'([^']+)'/) || [])[1] || ''
     // npm install 完成后应自动把容器 node_modules 写回本地工作区。
     const depsCache = await page.evaluate(async () => {
       const info = await window.FTCWorkspaceSync.depsInfo();
-      let localNm = false, viteBin = false;
+      let localNm = false, dotBin = false, viteTarget = false;
       try {
         const root = await navigator.storage.getDirectory();
         const proj = await root.getDirectoryHandle('REAL_VITE_E2E');
-        await proj.getDirectoryHandle('node_modules'); localNm = true;
-        const dotbin = await proj.getDirectoryHandle('node_modules').then(d => d.getDirectoryHandle('.bin'));
-        await dotbin.getFileHandle('vite'); viteBin = true;
+        const nm = await proj.getDirectoryHandle('node_modules'); localNm = true;
+        await nm.getDirectoryHandle('.bin'); dotBin = true;
+        const vite = await nm.getDirectoryHandle('vite');
+        await vite.getDirectoryHandle('bin');
+        await (await vite.getDirectoryHandle('bin')).getFileHandle('vite.js'); viteTarget = true;
       } catch (e) {}
-      return { info: info, localNm: localNm, viteBin: viteBin };
+      return { info: info, localNm: localNm, dotBin: dotBin, viteTarget: viteTarget };
     });
+    const viteLink = depsCache.info && depsCache.info.meta &&
+      (depsCache.info.meta.links || []).some(l => l.path === '.bin/vite' &&
+        /vite\/bin\/vite\.js/.test(l.target));
     check('真实 npm install 后依赖自动写回本地工作区',
       !!(depsCache.info && depsCache.info.meta && depsCache.info.meta.files > 100 &&
-        depsCache.localNm && depsCache.viteBin),
+        depsCache.localNm && depsCache.dotBin && depsCache.viteTarget && viteLink),
       JSON.stringify({ files: depsCache.info && depsCache.info.meta && depsCache.info.meta.files,
-        localNm: depsCache.localNm, viteBin: depsCache.viteBin }));
+        links: depsCache.info && depsCache.info.meta && depsCache.info.meta.links,
+        localNm: depsCache.localNm, dotBin: depsCache.dotBin,
+        viteTarget: depsCache.viteTarget, viteLink: viteLink }));
 
     let fetched = null;
     try {
