@@ -163,6 +163,32 @@ const cacheToken = (workbenchHtml.match(/TOKEN\s*=\s*'([^']+)'/) || [])[1] || ''
     check('真实 Vite 页面在预览标签中渲染',
       frameText.indexOf(HTML_MARK) >= 0 && tabs.some(t => /预览 Vite/.test(t)),
       'text=' + frameText.slice(0, 100) + ' tabs=' + JSON.stringify(tabs));
+
+    // DOM 原位补丁必须让模块脚本重新执行，否则改 main.js 后页面不会更新。
+    await page.evaluate(async () => {
+      const root = await navigator.storage.getDirectory();
+      const proj = await root.getDirectoryHandle('REAL_VITE_E2E');
+      const src = await proj.getDirectoryHandle('src');
+      const h = await src.getFileHandle('main.js');
+      const w = await h.createWritable();
+      await w.write('document.getElementById("app").textContent = "REAL_VITE_RELOADED";');
+      await w.close();
+      await window.FTCWorkspaceSync.syncChanged(window.FTCTerminal.instance);
+    });
+    let reloadedText = '';
+    for (let i = 0; i < 30; i++) {
+      for (const f of page.frames()) {
+        if (f.url().indexOf('/__ftc_preview/') < 0) continue;
+        try {
+          const t = await f.evaluate(() => document.body ? document.body.innerText : '');
+          if (t.indexOf('REAL_VITE_RELOADED') >= 0) { reloadedText = t; break; }
+        } catch (e) {}
+      }
+      if (reloadedText) break;
+      await page.waitForTimeout(1000);
+    }
+    check('Vite 模块变化后原位刷新生效',
+      reloadedText.indexOf('REAL_VITE_RELOADED') >= 0, reloadedText.slice(0, 100));
     check('预览不使用远程 webcontainer-api.io 页面',
       !!fetched && !/^https:\/\/[^/]*webcontainer-api\.io/i.test(fetched.previewUrl),
       fetched && fetched.previewUrl);

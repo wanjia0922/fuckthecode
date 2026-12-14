@@ -1177,23 +1177,29 @@
     lastAutoPreviewUrl = '';
   }
 
-  // 找到 Simple Browser 里真正承载预览的 iframe（webview 里还嵌了一层）。
+  // 找到 Simple Browser 里真正承载预览的 iframe。
+  // 实际层级是 workbench -> webview/pre/index.html -> fake.html -> __ftc_preview，
+  // 只查两层会漏掉最后一层，刷新时会误走整页 webview reload，造成白屏闪烁。
   function findPreviewFrame() {
-    var frames = document.querySelectorAll('iframe');
-    for (var i = 0; i < frames.length; i++) {
-      try {
-        var doc = frames[i].contentDocument;
-        if (!doc) continue;
-        var p = doc.location && doc.location.pathname || '';
-        if (p.indexOf('/__ftc_preview') >= 0) return frames[i];
-        var inner = doc.querySelector('iframe');
-        if (inner && inner.contentDocument) {
-          var ip = inner.contentDocument.location && inner.contentDocument.location.pathname || '';
-          if (ip.indexOf('/__ftc_preview') >= 0) return inner;
-        }
-      } catch (e) { /* 跨源或已卸载 */ }
+    var seen = [];
+    function walk(root, depth) {
+      if (!root || depth > 6 || !root.querySelectorAll) return null;
+      var frames = root.querySelectorAll('iframe');
+      for (var i = 0; i < frames.length; i++) {
+        var frame = frames[i];
+        if (seen.indexOf(frame) >= 0) continue;
+        seen.push(frame);
+        try {
+          var win = frame.contentWindow;
+          var href = win && win.location && win.location.href || '';
+          if (href.indexOf('/__ftc_preview') >= 0) return frame;
+          var inner = walk(frame.contentDocument, depth + 1);
+          if (inner) return inner;
+        } catch (e) { /* 跨源或已卸载：继续找其它分支 */ }
+      }
+      return null;
     }
-    return null;
+    return walk(document, 0);
   }
 
   function reloadWebviewsFallback() {
@@ -1203,9 +1209,79 @@
       .catch(function () { return false; });
   }
 
+  // 原位补丁：保留 iframe 文档，不 open/write/close，避免任何清空文档的闪烁。
+  function copyAttrs(to, from) {
+    var old = to.attributes, i;
+    for (i = old.length - 1; i >= 0; i--) to.removeAttribute(old[i].name);
+    for (i = 0; i < from.attributes.length; i++) {
+      to.setAttribute(from.attributes[i].name, from.attributes[i].value);
+    }
+  }
+  function elementChildren(parent) {
+    var out = [];
+    if (!parent) return out;
+    for (var n = parent.firstChild; n; n = n.nextSibling) {
+      if (n.nodeType === 1 && n.nodeName !== 'SCRIPT') out.push(n);
+    }
+    return out;
+  }
+  function mergeChildren(target, source, doc) {
+    var a = elementChildren(target), b = elementChildren(source);
+    var max = Math.max(a.length, b.length);
+    for (var i = 0; i < max; i++) {
+      var oldNode = a[i], newNode = b[i];
+      if (!newNode) {
+        if (oldNode && oldNode.parentNode) oldNode.parentNode.removeChild(oldNode);
+        continue;
+      }
+      if (!oldNode || oldNode.nodeName !== newNode.nodeName) {
+        var clone = doc.importNode(newNode, true);
+        if (oldNode && oldNode.parentNode) oldNode.parentNode.replaceChild(clone, oldNode);
+        else target.appendChild(clone);
+        continue;
+      }
+      copyAttrs(oldNode, newNode);
+      var ac = elementChildren(oldNode), bc = elementChildren(newNode);
+      if (!ac.length && !bc.length) {
+        if (oldNode.textContent !== newNode.textContent) oldNode.textContent = newNode.textContent;
+      } else {
+        mergeChildren(oldNode, newNode, doc);
+      }
+    }
+  }
+  function stampUrl(src, stamp) {
+    var s = String(src || '').replace(/([?&])__ftc=\d+/g, '').replace(/[?&]$/, '');
+    return s + (s.indexOf('?') >= 0 ? '&' : '?') + '__ftc=' + stamp;
+  }
+  function refreshScripts(doc, parsed, stamp) {
+    var oldScripts = [].slice.call(doc.querySelectorAll('script'));
+    oldScripts.forEach(function (s) {
+      if (s.parentNode) s.parentNode.removeChild(s);
+    });
+    var scripts = [].slice.call(parsed.querySelectorAll('script'));
+    scripts.forEach(function (s) {
+      var raw = s.getAttribute('src') || '';
+      // Vite 的 HMR client 在这个代理链路里连不上，重复执行只会堆积 WebSocket。
+      if (raw.indexOf('/@vite/client') >= 0) return;
+      var next = doc.createElement('script');
+      copyAttrs(next, s);
+      if (raw) next.setAttribute('src', stampUrl(raw, stamp));
+      else next.textContent = s.textContent;
+      var host = s.parentNode === parsed.head ? doc.head : doc.body;
+      if (host) host.appendChild(next);
+    });
+  }
+  function patchDocument(doc, html, stamp) {
+    var Parser = doc.defaultView && doc.defaultView.DOMParser || DOMParser;
+    var parsed = new Parser().parseFromString(html, 'text/html');
+    if (parsed.head && doc.head) mergeChildren(doc.head, parsed.head, doc);
+    if (parsed.body && doc.body) mergeChildren(doc.body, parsed.body, doc);
+    refreshScripts(doc, parsed, stamp);
+  }
+
   // 工作区文件变化同步进容器后，Vite 会更新，但预览页是 stdio 代理出来的静态
-  // 快照，没有 HMR websocket。整页 reload 会白屏一下；这里先取回新 HTML，
-  // 直接写进预览 iframe 的文档，避免重新导航造成的空白闪烁。
+  // 快照，没有 HMR websocket。取回新 HTML 后只补差异节点，不重建 webview，也不
+  // 清空 iframe 文档，避免白屏闪烁。
   function refreshPreview() {
     if (!document.querySelector('.tab[data-ftc-preview]')) return Promise.resolve(false);
     previewRefreshCount++;
@@ -1221,10 +1297,7 @@
       if (!r.ok) throw new Error('preview fetch ' + r.status);
       return r.text();
     }).then(function (html) {
-      var doc = frame.contentDocument;
-      doc.open();
-      doc.write(html);
-      doc.close();
+      patchDocument(frame.contentDocument, html, Date.now());
       return true;
     }).catch(function () { return reloadWebviewsFallback(); });
   }

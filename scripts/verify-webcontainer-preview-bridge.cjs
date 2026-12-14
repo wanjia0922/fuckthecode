@@ -179,11 +179,32 @@ const MARK = 'FT_PREVIEW_RENDER_OK';
     // 走不通 stdio 代理，这里用 Reload Webviews 重新取一次页面）。
     const frameUrlBefore = previewFrameUrl;
     const refresh = await page.evaluate(async () => {
+      const find = () => {
+        const walk = root => {
+          let out = [];
+          if (!root || !root.querySelectorAll) return out;
+          for (const f of root.querySelectorAll('iframe')) {
+            out.push(f);
+            try { if (f.contentDocument) out = out.concat(walk(f.contentDocument)); } catch (e) {}
+          }
+          return out;
+        };
+        return walk(document).find(f => {
+          try { return (f.contentWindow.location.href || '').indexOf('/__ftc_preview/') >= 0; }
+          catch (e) { return false; }
+        });
+      };
+      const frameEl = find();
       const inst = await window.FTCTerminal.ensureRuntime();
       await inst.fs.writeFile('preview-content.txt', 'FT_PREVIEW_RELOADED');
       const before = window.FTCTerminal.previewRefreshCount;
       await window.FTCTerminal.refreshPreview();
-      return { before, after: window.FTCTerminal.previewRefreshCount };
+      return {
+        before,
+        after: window.FTCTerminal.previewRefreshCount,
+        hadFrame: !!frameEl,
+        stillConnected: !!(frameEl && frameEl.isConnected)
+      };
     });
     let reloaded = false;
     for (let i = 0; i < 20; i++) {
@@ -204,6 +225,8 @@ const MARK = 'FT_PREVIEW_RENDER_OK';
     check('刷新不重新导航、避免整页白屏', !!frameUrlAfter &&
       frameUrlAfter.slice(0, 140) === frameUrlBefore.slice(0, 140),
       JSON.stringify({ before: frameUrlBefore, after: frameUrlAfter.slice(0, 140) }));
+    check('刷新不销毁预览 iframe（未走 webview reload 兜底）',
+      refresh.hadFrame && refresh.stillConnected, JSON.stringify(refresh));
 
     check('无页面致命错误', errors.length === 0, JSON.stringify(errors.slice(0, 3)));
   } finally {
