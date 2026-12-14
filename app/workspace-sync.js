@@ -513,7 +513,7 @@
     });
   }
 
-  function walkContainerDeps(fs, onProgress) {
+  function walkContainerDepsLegacy(fs, onProgress) {
     var files = [];
     var stats = { files: 0, bytes: 0, symlinks: 0, skipped: 0 };
     function walk(dir, rel) {
@@ -524,8 +524,6 @@
           var p = (dir === '/' ? '' : dir) + '/' + name;
           var r = rel ? rel + '/' + name : name;
           var isDir = typeof e.isDirectory === 'function' && e.isDirectory();
-          var isSym = typeof e.isSymbolicLink === 'function' && e.isSymbolicLink();
-          if (isSym) { stats.symlinks++; return; }
           if (isDir) {
             if (stats.files < DEPS_MAX_FILES) jobs.push(walk(p, r));
             return;
@@ -537,13 +535,57 @@
             stats.files++;
             stats.bytes += buf.byteLength;
             files.push({ path: r, bytes: buf });
-            if (onProgress && stats.files % 100 === 0) onProgress(stats);
           }).catch(function () { stats.skipped++; }));
         });
         return Promise.all(jobs);
-      }).catch(function () { /* 单个目录读失败跳过 */ });
+      }).catch(function () {});
     }
-    return walk('/' + DEPS_DIR, '').then(function () { return { files: files, stats: stats }; });
+    return walk('/' + DEPS_DIR, '').then(function () {
+      return { files: files, links: [], stats: stats };
+    });
+  }
+
+  function flattenExportedTree(tree, prefix, files, links, stats, onProgress) {
+    if (!tree) return;
+    Object.keys(tree).forEach(function (name) {
+      var node = tree[name];
+      var path = prefix ? prefix + '/' + name : name;
+      if (node && node.directory) {
+        flattenExportedTree(node.directory, path, files, links, stats, onProgress);
+        return;
+      }
+      if (!node || !node.file) return;
+      if (node.file.symlink != null) {
+        links.push({ path: path, target: node.file.symlink });
+        stats.symlinks++;
+        return;
+      }
+      if (stats.files >= DEPS_MAX_FILES || stats.bytes >= DEPS_MAX_TOTAL) return;
+      var contents = node.file.contents;
+      var buf = contents instanceof Uint8Array ? contents
+        : new TextEncoder().encode(String(contents == null ? '' : contents));
+      if (buf.byteLength > DEPS_MAX_FILE) { stats.skipped++; return; }
+      stats.files++;
+      stats.bytes += buf.byteLength;
+      files.push({ path: path, bytes: buf });
+      if (onProgress && stats.files % 100 === 0) onProgress(stats);
+    });
+  }
+
+  function walkContainerDeps(wc, onProgress) {
+    if (!wc || !wc.export) {
+      return Promise.resolve({ files: [], links: [], stats: { files: 0, bytes: 0 } });
+    }
+    // WebContainer.export() 一次跨边界调用就拿到整棵文件树（含符号链接），
+    // 比宿主逐文件 fs.readFile 或容器 Node 打包都快得多。
+    return wc.export(DEPS_DIR).then(function (tree) {
+      var files = [], links = [];
+      var stats = { files: 0, bytes: 0, symlinks: 0, skipped: 0 };
+      flattenExportedTree(tree, '', files, links, stats, onProgress);
+      return { files: files, links: links, stats: stats };
+    }).catch(function () {
+      return walkContainerDepsLegacy(wc.fs, onProgress);
+    });
   }
 
   // WebContainer 的 fs.readdir 不暴露 isSymbolicLink()，npm install 生成的
@@ -551,12 +593,29 @@
   // 可执行位，npm run dev 直接报 "jsh: permission denied: vite"。
   // 这里从各包的 package.json#bin 反推出 .bin 符号链接，缓存里只存链接元信息，
   // 挂回时用 WebContainer 的 symlink 节点重建，再 chmod 目标文件恢复执行位。
-  function analyzeDepsLinks(files) {
+  function resolveLinkTarget(linkPath, target) {
+    var parts = linkPath.split('/');
+    parts.pop();
+    String(target || '').split('/').forEach(function (p) {
+      if (!p || p === '.') return;
+      if (p === '..') { if (parts.length) parts.pop(); return; }
+      parts.push(p);
+    });
+    return parts.join('/');
+  }
+
+  function analyzeDepsLinks(files, containerLinks) {
     var byPath = Object.create(null);
     files.forEach(function (f) { byPath[f.path] = f; });
     var links = [];
     var executables = [];
     var skip = Object.create(null);
+    (containerLinks || []).forEach(function (l) {
+      if (!l || !l.path) return;
+      skip[l.path] = true;
+      links.push({ path: l.path, target: l.target });
+      executables.push(DEPS_DIR + '/' + resolveLinkTarget(l.path, l.target));
+    });
     var decoder = typeof TextDecoder !== 'undefined' ? new TextDecoder() : null;
     files.forEach(function (f) {
       if (!/^(?:@[^/]+\/[^/]+\/|[^/]+\/)package\.json$/.test(f.path)) return;
@@ -576,7 +635,7 @@
         if (!name || !target || /[/\\]/.test(name)) return;
         var linkPath = '.bin/' + name;
         var rel = '../' + pkgDir + '/' + target;
-        if (!byPath[linkPath]) return;
+        if (!byPath[linkPath] || skip[linkPath]) return;
         skip[linkPath] = true;
         links.push({ path: linkPath, target: rel });
         executables.push(DEPS_DIR + '/' + pkgDir + '/' + target);
@@ -605,33 +664,49 @@
     return chain.then(function () { return done; });
   }
 
-  function writeDepsTree(rootHandle, files, onProgress) {
+  function writeDepsTree(rootHandle, files, onProgress, links) {
     var dirs = Object.create(null);
-    files.forEach(function (f) {
-      var parts = f.path.split('/');
+    function addParentDirs(path) {
+      var parts = path.split('/');
       parts.pop();
       var cur = '';
       parts.forEach(function (part) {
         cur = cur ? cur + '/' + part : part;
         dirs[cur] = true;
       });
-    });
-    var paths = Object.keys(dirs).sort(function (a, b) { return a.length - b.length; });
+    }
+    files.forEach(function (f) { addParentDirs(f.path); });
+    (links || []).forEach(function (l) { addParentDirs(l.path); });
+    var paths = Object.keys(dirs);
     var dirHandles = Object.create(null);
-    var chain = Promise.resolve();
+    var levels = [];
     paths.forEach(function (path) {
+      var depth = path.split('/').length;
+      if (!levels[depth]) levels[depth] = [];
+      levels[depth].push(path);
+    });
+    // 同一层目录之间无依赖，按层并行创建；不同层串行保证父目录先就绪。
+    var chain = Promise.resolve();
+    levels.forEach(function (level) {
+      if (!level) return;
       chain = chain.then(function () {
-        var cut = path.lastIndexOf('/');
-        var parent = cut < 0 ? rootHandle : dirHandles[path.slice(0, cut)];
-        return parent.getDirectoryHandle(path.slice(cut + 1), { create: true })
-          .then(function (h) { dirHandles[path] = h; });
+        return Promise.all(level.map(function (path) {
+          var cut = path.lastIndexOf('/');
+          var parent = cut < 0 ? rootHandle : dirHandles[path.slice(0, cut)];
+          return parent.getDirectoryHandle(path.slice(cut + 1), { create: true })
+            .then(function (h) { dirHandles[path] = h; });
+        }));
       });
     });
     return chain.then(function () {
-      var i = 0;
-      function next() {
-        if (i >= files.length) return Promise.resolve();
-        var f = files[i++];
+      // File System Access API 的单文件写入是异步 I/O，串行写 700+ 文件非常慢。
+      // 限制并发数，避免一次性打开过多 writable 把浏览器拖垮。
+      var concurrency = 12;
+      var cursor = 0;
+      var done = 0;
+      function worker() {
+        if (cursor >= files.length) return Promise.resolve();
+        var f = files[cursor++];
         var cut = f.path.lastIndexOf('/');
         var parent = cut < 0 ? rootHandle : dirHandles[f.path.slice(0, cut)];
         var name = cut < 0 ? f.path : f.path.slice(cut + 1);
@@ -639,12 +714,15 @@
           return fh.createWritable();
         }).then(function (w) {
           return w.write(f.bytes).then(function () { return w.close(); });
-        }).then(function () {
-          if (onProgress && i % 100 === 0) onProgress({ files: i, total: files.length });
-          return next();
+        }).catch(function () { /* 单个文件失败不阻断整批 */ }).then(function () {
+          done++;
+          if (onProgress && done % 100 === 0) onProgress({ files: done, total: files.length });
+          return worker();
         });
       }
-      return next();
+      var workers = [];
+      for (var i = 0; i < Math.min(concurrency, files.length); i++) workers.push(worker());
+      return Promise.all(workers);
     });
   }
 
@@ -653,6 +731,9 @@
     if (!wc || !wc.fs) return Promise.reject(new Error('运行时未就绪'));
     var rootHandle = null;
     var sig = '';
+    var cacheState = '';
+    var started = Date.now();
+    var readMs = 0, deleteMs = 0, writeMs = 0;
     return currentMainHandle().then(function (d) {
       if (!d) throw new Error('没有打开的工作区文件夹，无法保存 node_modules');
       rootHandle = d.handle;
@@ -671,27 +752,65 @@
       }
       return 'force';
     }).then(function (state) {
+      cacheState = state;
       if (state === 'foreign') {
         throw new Error('本地 node_modules 已存在且不是本工具缓存，为保护本机依赖未覆盖。确认后可在终端执行 ftc-deps-save --force。');
       }
       return depsSignature(rootHandle);
     }).then(function (s) {
       sig = s;
-      return walkContainerDeps(wc.fs, opts.onProgress);
+      // 依赖签名没变说明本地缓存就是这次 npm install 的结果，直接复用，
+      // 不再删除重写几百个文件。这是复制慢的最大来源。
+      if (cacheState === 'managed' && !opts.force) {
+        return rootHandle.getFileHandle(DEPS_MANIFEST).then(function (h) { return h.getFile(); })
+          .then(function (f) { return f.text(); }).then(function (t) { return JSON.parse(t); })
+          .then(function (meta) {
+            return meta && meta.version === DEPS_VERSION && meta.signature === sig
+              ? { skip: true, meta: meta } : null;
+          }).catch(function () { return null; });
+      }
+      return null;
+    }).then(function (fresh) {
+      if (fresh && fresh.skip) {
+        return {
+          saved: true, skipped: true, root: rootHandle.name,
+          files: fresh.meta.files, bytes: fresh.meta.bytes,
+          links: (fresh.meta.links || []).length, signature: sig,
+          ms: Date.now() - started
+        };
+      }
+      return walkContainerDeps(wc, opts.onProgress).then(function (res) {
+        readMs = Date.now() - started;
+        return res;
+      });
     }).then(function (res) {
+      if (res.skipped) return res;
       if (!res.files.length) throw new Error('容器里没有 node_modules，先执行 npm install');
-      var linkInfo = analyzeDepsLinks(res.files);
+      var linkInfo = analyzeDepsLinks(res.files, res.links);
       var writeFiles = res.files.filter(function (f) { return !linkInfo.skip[f.path]; });
+      var dirHandle = null;
+      var deleteStart = Date.now();
       // 先删旧缓存再写，避免改版本后残留旧文件。manifest 最后写，
       // 中途失败不会留下"看起来有效"的缓存。
       return rootHandle.removeEntry(DEPS_DIR, { recursive: true }).catch(function () {})
-        .then(function () { return rootHandle.getDirectoryHandle(DEPS_DIR, { create: true }); })
-        .then(function (dir) { return writeDepsTree(dir, writeFiles, opts.onProgress); })
+        .then(function () {
+          deleteMs = Date.now() - deleteStart;
+          return rootHandle.getDirectoryHandle(DEPS_DIR, { create: true });
+        })
+        .then(function (dir) {
+          dirHandle = dir;
+          var writeStart = Date.now();
+          return writeDepsTree(dir, writeFiles, opts.onProgress, linkInfo.links).then(function () {
+            writeMs = Date.now() - writeStart;
+          });
+        })
         .then(function () {
           var meta = {
             version: DEPS_VERSION, signature: sig, files: writeFiles.length,
             bytes: res.stats.bytes, symlinks: linkInfo.links.length,
-            links: linkInfo.links, executables: linkInfo.executables, at: Date.now()
+            links: linkInfo.links, executables: linkInfo.executables,
+            ms: Date.now() - started, readMs: readMs, deleteMs: deleteMs, writeMs: writeMs,
+            at: Date.now()
           };
           return rootHandle.getFileHandle(DEPS_MANIFEST, { create: true }).then(function (h) {
             return h.createWritable();
@@ -701,7 +820,8 @@
             depsCacheKey = '';
             return {
               saved: true, root: rootHandle.name, files: writeFiles.length,
-              links: linkInfo.links.length, bytes: res.stats.bytes, signature: sig
+              links: linkInfo.links.length, bytes: res.stats.bytes, signature: sig,
+              ms: Date.now() - started, readMs: readMs, deleteMs: deleteMs, writeMs: writeMs
             };
           });
         });

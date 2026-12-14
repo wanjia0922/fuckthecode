@@ -142,6 +142,10 @@ const cacheToken = (workbenchHtml.match(/TOKEN\s*=\s*'([^']+)'/) || [])[1] || ''
       !!(depsCache.info && depsCache.info.meta && depsCache.info.meta.files > 100 &&
         depsCache.localNm && depsCache.dotBin && depsCache.viteTarget && viteLink),
       JSON.stringify({ files: depsCache.info && depsCache.info.meta && depsCache.info.meta.files,
+        ms: depsCache.info && depsCache.info.meta && depsCache.info.meta.ms,
+        readMs: depsCache.info && depsCache.info.meta && depsCache.info.meta.readMs,
+        deleteMs: depsCache.info && depsCache.info.meta && depsCache.info.meta.deleteMs,
+        writeMs: depsCache.info && depsCache.info.meta && depsCache.info.meta.writeMs,
         links: depsCache.info && depsCache.info.meta && depsCache.info.meta.links,
         localNm: depsCache.localNm, dotBin: depsCache.dotBin,
         viteTarget: depsCache.viteTarget, viteLink: viteLink }));

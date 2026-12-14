@@ -97,7 +97,15 @@ const cacheToken = (workbenchHtml.match(/TOKEN\s*=\s*'([^']+)'/) || [])[1] || ''
       return sync.saveDepsToWorkspace(inst);
     });
     check('node_modules 已写回本地工作区', saved.saved && saved.files >= 3,
-      JSON.stringify({ saved: saved.saved, files: saved.files, bytes: saved.bytes }));
+      JSON.stringify({ saved: saved.saved, files: saved.files, bytes: saved.bytes, ms: saved.ms }));
+
+    // 签名未变时第二次保存必须直接复用缓存，不再删除重写所有文件。
+    const savedAgain = await page.evaluate(async () => {
+      const inst = await window.FTCTerminal.ensureRuntime();
+      return window.FTCWorkspaceSync.saveDepsToWorkspace(inst);
+    });
+    check('重复保存直接复用缓存', savedAgain.saved && savedAgain.skipped === true,
+      JSON.stringify({ saved: savedAgain.saved, skipped: savedAgain.skipped, ms: savedAgain.ms }));
 
     // 本地 OPFS 里核对二进制内容真的落盘了。
     const localBin = await page.evaluate(async () => {
