@@ -314,6 +314,9 @@
     if (!term) return;
     var s = String(text);
     if (!s) return;
+    // 调试/回归可选钩子：设置 window.__ftcCapture = [] 即可抓到原始输出，
+    // 不设置时完全无开销、不影响正常终端行为。
+    try { if (window.__ftcCapture && window.__ftcCapture.push) window.__ftcCapture.push(s); } catch (e) {}
     // 进程输出通常是分块的，只有块间换行会断开；跟踪末尾字符交给 writeln/prompt 补行。
     var data = s.replace(/\r?\n/g, '\r\n');
     try { term.write(data, followLatest); } catch (e) { term.write(data); }
@@ -683,7 +686,7 @@
   // https://webcontainers.io/api 文档中的 mkdir/readdir/readFile/writeFile/
   // rename/rm/watch 都在这里接上，help 列出的每条都能真跑。
   var fsWatchers = [];
-  var COMMANDS = ['cd', 'ls', 'cat', 'mkdir', 'touch', 'write', 'mv', 'rm',
+  var COMMANDS = ['cd', 'ls', 'tree', 'cat', 'mkdir', 'touch', 'write', 'mv', 'rm',
     'watch', 'unwatch', 'pwd', 'ps', 'npm', 'node', 'npx',
     'ftc-sync', 'ftc-deps-save', 'ftc-deps-restore', 'ftc-deps-status',
     'ftc-preview', 'clear', 'help'];
@@ -732,6 +735,58 @@
     if (cmd === 'ls') {
       var names = await fs.readdir(fsPath(args[0] || '.'), { encoding: 'utf8' });
       writeln(names.length ? names.join('   ') : '(空目录)');
+      return true;
+    }
+    if (cmd === 'tree') {
+      // 选项：-a 显示隐藏；-L <n> 限制深度；-I <glob,glob> 排除；其余位置参数是路径。
+      var showAll = false, maxDepth = 0, ignore = [], pathArg = [];
+      for (var ti = 0; ti < args.length; ti++) {
+        var a = args[ti];
+        if (a === '-a' || a === '--all') showAll = true;
+        else if (a === '-L' || a === '--level') maxDepth = parseInt(args[++ti], 10) || 0;
+        else if (a === '-I' || a === '--ignore') { if (args[ti + 1]) ignore = String(args[++ti]).split(',').filter(Boolean); }
+        else pathArg.push(a);
+      }
+      var root = fsPath(pathArg[0] || '.');
+      try {
+        await fs.readdir(root, { encoding: 'utf8' });
+      } catch (e) {
+        writeln('\x1b[31mtree: 没有那个目录：' + (pathArg[0] || '.') + '\x1b[0m');
+        return true;
+      }
+      function ignored(name) {
+        if (!showAll && /^\./.test(name)) return true;
+        return ignore.some(function (g) {
+          var re = new RegExp('^' + g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$');
+          return re.test(name);
+        });
+      }
+      var dirs = 0, files = 0;
+      writeln('\x1b[1;34m' + root + '\x1b[0m');
+      async function walk(dir, prefix, depth) {
+        var entries;
+        try {
+          entries = await fs.readdir(dir, { encoding: 'utf8', withFileTypes: true });
+        } catch (e) { return; }
+        var list = entries.map(function (e) {
+          return typeof e === 'string' ? { name: e, dir: false } : { name: e.name, dir: !!e.isDirectory ? e.isDirectory() : !!e.dir };
+        }).filter(function (e) { return !ignored(e.name); })
+          .sort(function (x, y) { return x.name.localeCompare(y.name); });
+        for (var i = 0; i < list.length; i++) {
+          var e = list[i];
+          var last = i === list.length - 1;
+          var branch = prefix + (last ? '└── ' : '├── ');
+          if (e.dir) { dirs++; writeln(branch + '\x1b[1;34m' + e.name + '\x1b[0m'); }
+          else { files++; writeln(branch + e.name); }
+          if (e.dir && (!maxDepth || depth + 1 < maxDepth)) {
+            await walk((dir === '/' ? '' : dir) + '/' + e.name,
+              prefix + (last ? '    ' : '│   '), depth + 1);
+          }
+        }
+      }
+      await walk(root, '', 0);
+      writeln('\x1b[2m' + dirs + ' 个目录，' + files + ' 个文件' +
+        (maxDepth ? '（深度 ≤ ' + maxDepth + '）' : '') + '\x1b[0m');
       return true;
     }
     if (cmd === 'cat') {
@@ -805,6 +860,7 @@
       writeln('可用命令（Tab 补全命令与路径）：');
       writeln('  cd [dir]              切换当前目录（支持 .. 和绝对路径）');
       writeln('  ls [dir]              列出目录');
+      writeln('  tree [dir] [-L n] [-I glob] [-a]  查看目录树（默认隐藏点文件）');
       writeln('  cat <file>            查看文件');
       writeln('  mkdir <dir>           创建目录（含父目录）');
       writeln('  touch <file>          创建空文件');
