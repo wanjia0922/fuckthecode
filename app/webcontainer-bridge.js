@@ -401,47 +401,68 @@
 
   async function doInstallDeps(inst, count) {
     var sync = window.FTCWorkspaceSync;
-    // 容器里已经有依赖，直接用。
+
+    // 容器里已经有依赖时，不能直接 return：还要确认本地工作区缓存是健康的。
+    // 以前只看容器有没有 node_modules，导致「vite 重启后 node_modules 没同步到
+    // 工作区」——容器有依赖就跳过写回，磁盘上永远是僵尸 manifest。
+    var hasDeps = false;
     try {
-      var names = await inst.fs.readdir('node_modules', { encoding: 'utf8' });
-      if (names && names.length) return;
-    } catch (e) { /* 不存在，先试本地缓存 */ }
+      var names = await inst.fs.readdir("node_modules", { encoding: "utf8" });
+      hasDeps = !!(names && names.length);
+    } catch (e) { /* 不存在，走安装或恢复 */ }
+
+    // 统一写回逻辑：装完/恢复后都走这里，健康缓存会秒跳过。
+    async function ensureCached() {
+      if (!sync || !sync.saveDepsToWorkspace) return;
+      try {
+        var saved = await sync.saveDepsToWorkspace(inst, {
+          onProgress: function (s) {
+            log("\r\x1b[2K\x1b[2m  正在缓存依赖 " + (s.files || 0) + " 个文件…\x1b[0m", true);
+          }
+        });
+        if (!saved.skipped) {
+          log("\r\x1b[2K\x1b[2m✓ 依赖已缓存到本地工作区（" + saved.files + " 个文件），下次启动免安装\x1b[0m\n");
+        }
+      } catch (e) {
+        log("\x1b[33m[提示] 依赖缓存跳过：" + ((e && e.message) || e) + "\x1b[0m\n");
+      }
+    }
+
+    // 容器已有依赖：检查本地缓存是否真的健康（签名对 + node_modules 实体在）。
+    // 僵尸 manifest 或缓存缺失就补写一次，让下次冷启动能命中。
+    if (hasDeps) {
+      if (sync && sync.depsInfo) {
+        try {
+          var info = await sync.depsInfo();
+          if (!info || !info.fresh) await ensureCached();
+        } catch (e) { /* depsInfo 失败，保守补写 */ await ensureCached(); }
+      }
+      return;
+    }
 
     // 优先从本地工作区缓存恢复，免去重下。
     if (sync && sync.restoreDepsToWorkspace) {
       try {
         var r = await sync.restoreDepsToWorkspace(inst);
         if (r && r.restored) {
-          log('\x1b[2m✓ 已从本地缓存恢复 ' + r.files + ' 个依赖文件，跳过 npm install\x1b[0m\n');
+          log("\x1b[2m✓ 已从本地缓存恢复 " + r.files + " 个依赖文件，跳过 npm install\x1b[0m\n");
           return;
         }
+        // empty-cache：restore 已清理僵尸 manifest，install 后会重新写回。
       } catch (e) { /* 缓存恢复失败，落到 npm install */ }
     }
 
-    log('检测到 ' + count + ' 个依赖未安装，先执行 npm install…\n');
-    log('\x1b[2m  首次需从 npm 源下载依赖，可能要几分钟，请勿关闭页面。\x1b[0m\n');
+    log("检测到 " + count + " 个依赖未安装，先执行 npm install…\n");
+    log("\x1b[2m  首次需从 npm 源下载依赖，可能要几分钟，请勿关闭页面。\x1b[0m\n");
     // 15 分钟兜底：真正等安装结束才继续。绝不带着半装的 node_modules 去启动 dev server。
-    var code = await spawnInstallAndWait('npm', ['install'], 15 * 60 * 1000);
+    var code = await spawnInstallAndWait("npm", ["install"], 15 * 60 * 1000);
     if (code !== 0) {
-      // 抛错让 run() 的 catch 收尾并停止，dev server 不会被启动。
       throw new Error(code === -1
-        ? 'npm install 超时，已停止运行。请检查网络后重试。'
-        : 'npm install 失败（退出码 ' + code + '），已停止运行，未启动 dev server。');
+        ? "npm install 超时，已停止运行。请检查网络后重试。"
+        : "npm install 失败（退出码 " + code + "），已停止运行，未启动 dev server。");
     }
     // 装完立刻写回本地工作区，下次刷新页面直接挂回容器，不再从 CDN 重下。
-    // 这一步也会覆盖僵尸 manifest（签名在但 node_modules 实体缺失）。
-    if (sync && sync.saveDepsToWorkspace) {
-      try {
-        var saved = await sync.saveDepsToWorkspace(inst, {
-          onProgress: function (s) {
-            log('\r\x1b[2K\x1b[2m  正在缓存依赖 ' + (s.files || 0) + ' 个文件…\x1b[0m', true);
-          }
-        });
-        log('\r\x1b[2K\x1b[2m✓ 依赖已缓存到本地工作区（' + saved.files + ' 个文件），下次启动免安装\x1b[0m\n');
-      } catch (e) {
-        log('\x1b[33m[提示] 依赖缓存跳过：' + ((e && e.message) || e) + '\x1b[0m\n');
-      }
-    }
+    await ensureCached();
   }
 
   async function run() {

@@ -764,12 +764,18 @@
       sig = s;
       // 依赖签名没变说明本地缓存就是这次 npm install 的结果，直接复用，
       // 不再删除重写几百个文件。这是复制慢的最大来源。
+      // 但 manifest 签名匹配不代表实体还在：僵尸缓存（manifest 在、node_modules
+      // 实体被删）如果在这里 skip，就永远无法自愈。必须确认磁盘目录非空。
       if (cacheState === 'managed' && !opts.force) {
         return rootHandle.getFileHandle(DEPS_MANIFEST).then(function (h) { return h.getFile(); })
           .then(function (f) { return f.text(); }).then(function (t) { return JSON.parse(t); })
           .then(function (meta) {
-            return meta && meta.version === DEPS_VERSION && meta.signature === sig
-              ? { skip: true, meta: meta } : null;
+            if (!meta || meta.version !== DEPS_VERSION || meta.signature !== sig) return null;
+            return rootHandle.getDirectoryHandle(DEPS_DIR).then(function (dir) {
+              return dir.entries().next().then(function (r) {
+                return r.done ? null : { skip: true, meta: meta };
+              });
+            }).catch(function () { return null; });
           }).catch(function () { return null; });
       }
       return null;
@@ -947,7 +953,15 @@
     }).then(function (early) {
       if (early) return early;
       return readHandleDeps(rootHandle, opts.onProgress).then(function (res) {
-        if (!res.files.length) return { restored: false, reason: 'empty-cache', signature: sig };
+        if (!res.files.length) {
+          // 僵尸缓存：manifest 在、node_modules 实体被删（或从未写成功）。
+          // 不清理的话，每次启动都要重新读一遍 manifest 再判 empty-cache，
+          // 且 doInstallDeps 会误以为「本地有缓存」而跳过写回。直接删掉，
+          // 让状态回到干净的 no-cache，装完后强制写回一次自愈。
+          try { rootHandle.removeEntry(DEPS_MANIFEST).catch(function () {}); } catch (e) {}
+          depsCacheKey = '';
+          return { restored: false, reason: 'empty-cache', signature: sig };
+        }
         // 不盲信 manifest 的 links/executables：v1 缓存根本没有这两个字段，
         // 而且磁盘文件才是真实来源。从磁盘上的各包 package.json#bin 反推链接，
         // 既能复活 v1 缓存，也避免 manifest 与磁盘不一致时 .bin 变普通文件。
@@ -984,9 +998,22 @@
         return d.handle.getFileHandle(DEPS_MANIFEST).then(function (h) { return h.getFile(); })
           .then(function (f) { return f.text(); }).then(function (t) {
             var meta = JSON.parse(t);
-            return { root: d.handle.name, signature: sig, meta: meta, fresh: meta.signature === sig };
+            // manifest 签名对了还不够，node_modules 实体必须在且非空。
+            // 僵尸缓存（manifest 在、实体被删）必须报 fresh:false 才触发重写。
+            return d.handle.getDirectoryHandle(DEPS_DIR).then(function (dir) {
+              return dir.entries().next().then(function (r) {
+                var hasEntities = !r.done;
+                return {
+                  root: d.handle.name, signature: sig, meta: meta, hasEntities: hasEntities,
+                  fresh: hasEntities && meta.signature === sig &&
+                    (meta.version === 1 || meta.version === DEPS_VERSION)
+                };
+              });
+            }).catch(function () {
+              return { root: d.handle.name, signature: sig, meta: meta, hasEntities: false, fresh: false };
+            });
           }).catch(function () {
-            return { root: d.handle.name, signature: sig, meta: null, fresh: false };
+            return { root: d.handle.name, signature: sig, meta: null, hasEntities: false, fresh: false };
           });
       });
     });
