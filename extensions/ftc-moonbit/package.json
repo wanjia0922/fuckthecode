@@ -1,0 +1,15 @@
+{
+  "name": "moonbit-runtime",
+  "displayName": "FTC MoonBit / WASI",
+  "description": "在浏览器内用 WASI shim 运行 MoonBit（及任意 wasip1）编译的 wasm",
+  "version": "1.0.0",
+  "publisher": "ftc-lang",
+  "engines": { "vscode": "^1.80.0" },
+  "browser": "./dist/web/extension.js",
+  "activationEvents": ["onStartupFinished", "onCommand:ftc.moonbit.help"],
+  "contributes": {
+    "commands": [
+      { "command": "ftc.moonbit.help", "title": "FTC MoonBit: How to run" }
+    ]
+  }
+}

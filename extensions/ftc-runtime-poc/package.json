@@ -1,0 +1,19 @@
+{
+  "name": "runtime-poc",
+  "displayName": "FTC Runtime PoC (terminal bridge)",
+  "description": "验证 Web 扩展宿主 Worker 能否经 BroadcastChannel 复用顶层终端的运行与输出",
+  "version": "0.1.0",
+  "publisher": "ftc-poc",
+  "engines": { "vscode": "^1.80.0" },
+  "browser": "./dist/web/extension.js",
+  "activationEvents": [
+    "onCommand:ftc.poc.ping",
+    "onCommand:ftc.poc.runEcho"
+  ],
+  "contributes": {
+    "commands": [
+      { "command": "ftc.poc.ping", "title": "FTC PoC: Ping terminal" },
+      { "command": "ftc.poc.runEcho", "title": "FTC PoC: Run echo in terminal" }
+    ]
+  }
+}

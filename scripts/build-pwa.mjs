@@ -273,6 +273,7 @@ const bridgeTags = `<!-- FTC_GALLERY_BRIDGE_BEGIN -->
 <script src="/open-folder-fix.js"></script>
 <script src="/workspace-sync.js"></script>
 <script src="/preview-bridge.js"></script>
+<script src="/extension-terminal-bridge.js"></script>
 <script src="/webcontainer-terminal.js"></script>
 <script src="/webcontainer-bridge.js"></script>
 <script>
@@ -496,7 +497,7 @@ const shellFiles = walk(WEB, WEB).filter(f => !f.startsWith('vscode/'));
 const extFiles = existsSync(join(WEB, 'extensions')) ? walk(join(WEB, 'extensions'), WEB) : [];
 const vscodeFiles = walk(VSCODE, WEB);
 // 盐值变更会强制生成新缓存版本，用于 SW 逻辑升级后让浏览器更新
-const SW_SALT = 'v87-shell-pipeline';
+const SW_SALT = 'v89-python-moonbit-runtime';
 // 产物清单也参与版本：VS Code 产物更新（含长文件名修复）后必须让浏览器换缓存，
 // 否则离线用户会一直用旧缓存里文件名被截断的资源。
 const version = createHash('sha256')
@@ -593,6 +594,7 @@ const PRECACHE = [
   './open-folder-fix.js',
   './workspace-sync.js',
   './preview-bridge.js',
+  './extension-terminal-bridge.js',
   './webcontainer-bridge.js',
   './webcontainer-terminal.js',
   './vscode/node_modules/@xterm/xterm/lib/xterm.mjs',

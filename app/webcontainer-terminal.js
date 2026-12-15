@@ -566,6 +566,32 @@
     });
   }
 
+  // 收集 cwd 下源码文件（.py / .mbt / .json / .txt），交给语言扩展注入运行时 FS。
+  async function collectSourceFiles(inst, dir, lang) {
+    var ext = lang === 'moonbit' ? /\.(mbt|json|moon\.mod)$/ : /\.(py|json|txt|csv)$/;
+    var out = {};
+    var root = fsPath(dir || '.');
+    async function walk(d, prefix) {
+      var entries;
+      try { entries = await inst.fs.readdir(d, { encoding: 'utf8', withFileTypes: true }); }
+      catch (e) { return; }
+      for (var i = 0; i < entries.length; i++) {
+        var e = entries[i];
+        var name = typeof e === 'string' ? e : e.name;
+        if (name === 'node_modules' || name === '.git' || name.charAt(0) === '.') continue;
+        var isDir = typeof e !== 'string' && e.isDirectory && e.isDirectory();
+        var full = (d === '/' ? '' : d) + '/' + name;
+        var rel = prefix ? prefix + '/' + name : name;
+        if (isDir) { await walk(full, rel); }
+        else if (ext.test(name) && Object.keys(out).length < 200) {
+          try { out[rel] = String(await inst.fs.readFile(full, 'utf8')); } catch (e2) {}
+        }
+      }
+    }
+    await walk(root, '');
+    return out;
+  }
+
   // Tab 补全：补全光标所在 token 的文件名 / 目录名，模仿 bash 行为。
   function commonPrefix(list) {
     if (!list.length) return '';
@@ -694,7 +720,7 @@
     'basename', 'dirname', 'seq', 'date', 'whoami', 'uname', 'history', 'env',
     'watch', 'unwatch', 'pwd', 'ps', 'npm', 'node', 'npx',
     'ftc-sync', 'ftc-deps-save', 'ftc-deps-restore', 'ftc-deps-status',
-    'ftc-preview', 'clear', 'help'];
+    'ftc-preview', 'python', 'python3', 'pip', 'pip3', 'moon-run', 'moon-build', 'clear', 'help'];
   // 所有路径都从这里解析：绝对路径以 / 开头；其它相对当前 cwd。
   function resolvePath(value) {
     var p = String(value == null || value === '' ? '.' : value).trim();
@@ -1359,6 +1385,10 @@
       writeln('  ftc-deps-restore      从本地工作区把 node_modules 挂回容器');
       writeln('  ftc-deps-status       查看依赖缓存状态');
       writeln('  ftc-preview           打开/刷新本地同源预览（绕开跨域预览 SW）');
+      writeln('  python [file|-c code] 运行 Python（Pyodide，浏览器内）');
+      writeln('  pip install <pkg>     安装 wasm 兼容的 Python 包');
+      writeln('  moon-run <file.wasm>  运行 MoonBit/WASI wasm（浏览器内）');
+      writeln('  moon-build            查看如何编译 MoonBit 为 wasm');
       writeln('  clear                 清屏');
       writeln('  Ctrl+L                清屏');
       writeln('  Ctrl+C / 右键         复制选中文本（无选区则中断）');
@@ -1466,6 +1496,51 @@
         } catch (de) {
           writeln('\r\x1b[2K\x1b[31m' + ((de && de.message) || de) + '\x1b[0m');
         }
+        prompt();
+        return;
+      }
+      // Python / MoonBit 走扩展桥：把命令与当前 cwd 下的源码文件交给对应
+      // Web 扩展（Pyodide / WASI），输出经 onChunk 流式写回同一个终端。
+      if (cmd === 'python' || cmd === 'python3' || cmd === 'pip' || cmd === 'pip3' ||
+          cmd === 'moon-run' || cmd === 'moon-build') {
+        var bridge = window.__FTCExtensionTerminalBridge;
+        if (!bridge || typeof bridge.call !== 'function') {
+          writeln('\x1b[31m' + cmd + '：语言扩展桥未加载\x1b[0m'); prompt(); return;
+        }
+        var lang = (cmd === 'python' || cmd === 'python3' || cmd === 'pip' || cmd === 'pip3') ? 'python' : 'moonbit';
+        // moon-build 没有浏览器内编译器，给出外部编译提示即可。
+        if (cmd === 'moon-build') {
+          writeln('浏览器内没有 moonc。请在本机先编译，再把 .wasm 放进工作区：');
+          writeln('  moon build --target wasm --release');
+          writeln('然后用 \x1b[1;33mmoon-run <file.wasm>\x1b[0m 运行。');
+          prompt(); return;
+        }
+        var files = await collectSourceFiles(inst, cwd, lang);
+        var payload = { line: line, files: files, cwd: cwd };
+        // moon-run <file.wasm>：从容器读 wasm 字节传给 WASI shim。
+        if (lang === 'moonbit') {
+          var wasmPath = args[0];
+          if (!wasmPath) { writeln('\x1b[31mmoon-run 需要 .wasm 文件路径\x1b[0m'); prompt(); return; }
+          var wpath = fsPath(wasmPath);
+          try {
+            var wasmBytes = await inst.fs.readFile(wpath);
+            if (typeof wasmBytes === 'string') wasmBytes = new TextEncoder().encode(wasmBytes);
+            payload.wasm = wasmBytes.buffer && wasmBytes.buffer instanceof ArrayBuffer
+              ? wasmBytes.buffer.slice(wasmBytes.byteOffset, wasmBytes.byteOffset + wasmBytes.byteLength)
+              : wasmBytes;
+            payload.args = args.slice(1);
+          } catch (we) {
+            writeln('\x1b[31m读取 wasm 失败：' + ((we && we.message) || we) + '\x1b[0m'); prompt(); return;
+          }
+        }
+        var startedAt = Date.now();
+        try {
+          var extResult = await bridge.call(lang + 'Run', payload, function (chunk) { write(chunk); }, 180000);
+          if (extResult && extResult.error) writeln('\x1b[31m' + extResult.error + '\x1b[0m');
+        } catch (ce) {
+          writeln('\x1b[31m' + cmd + ' 执行失败：' + ((ce && ce.message) || ce) + '\x1b[0m');
+        }
+        write('\r\x1b[2K\x1b[2m[' + cmd + ' 完成 ' + ((Date.now() - startedAt) / 1000).toFixed(1) + 's]\x1b[0m\r\n');
         prompt();
         return;
       }
@@ -2038,6 +2113,20 @@
       // 程序输出分块写入，不强行补换行（避免把程序的多行输出拆行）。
       stream: write,
       shell: execute,
+      // 供扩展/插件复用：运行一条命令并把输出完整返回（不丢给屏幕）。
+      // 复用已有 __ftcCapture 钩子，执行期间临时接管输出，结束还原。
+      runAndCapture: async function (cmd) {
+        var prev = window.__ftcCapture;
+        var buf = [];
+        window.__ftcCapture = buf;
+        try {
+          await execute(String(cmd == null ? '' : cmd));
+        } finally {
+          if (prev === undefined) { try { delete window.__ftcCapture; } catch (e) { window.__ftcCapture = undefined; } }
+          else window.__ftcCapture = prev;
+        }
+        return buf.join('');
+      },
       // 回归用：验证 Tab 补全命令与路径。
       complete: function () { return tabComplete(); },
       setLine: function (line, pos) {

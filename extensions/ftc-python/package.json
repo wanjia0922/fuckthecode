@@ -1,0 +1,15 @@
+{
+  "name": "python-runtime",
+  "displayName": "FTC Python (Pyodide)",
+  "description": "在浏览器内用 Pyodide 运行 Python，stdio 复用 WebContainer 终端",
+  "version": "1.0.0",
+  "publisher": "ftc-lang",
+  "engines": { "vscode": "^1.80.0" },
+  "browser": "./dist/web/extension.js",
+  "activationEvents": ["onStartupFinished", "onCommand:ftc.python.repl"],
+  "contributes": {
+    "commands": [
+      { "command": "ftc.python.repl", "title": "FTC Python: Open REPL in terminal" }
+    ]
+  }
+}
