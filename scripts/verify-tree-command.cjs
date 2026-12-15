@@ -23,6 +23,7 @@ const cacheToken = (workbenchHtml.match(/TOKEN\s*=\s*'([^']+)'/) || [])[1] || ''
     const src = readFileSync(join(__dirname, '..', 'app', 'webcontainer-terminal.js'), 'utf8');
     check('tree 已注册到 COMMANDS', /'cd', 'ls', 'tree'/.test(src));
     check('tree 支持 -L/-I/-a', /--level/.test(src) && /--ignore/.test(src) && /--all/.test(src));
+    check('tree 默认只显示一级', /maxDepth = 1/.test(src));
     check('help 含 tree 用法', /tree \[dir\]/.test(src));
     check('树线字符与目录着色齐全', /└── /.test(src) && /├── /.test(src) && /│   /.test(src) && /\\x1b\[1;34m/.test(src));
 
@@ -55,17 +56,19 @@ const cacheToken = (workbenchHtml.match(/TOKEN\s*=\s*'([^']+)'/) || [])[1] || ''
 
     const out1 = await runTree('tree /TREE_TEST');
     check('tree 输出根目录', /TREE_TEST/.test(out1), JSON.stringify(out1.slice(0, 60)));
-    check('tree 画出子树分支线', /├── |└── /.test(out1) && /│/.test(out1));
+    check('tree 画出分支线', /├── |└── /.test(out1));
     check('tree 默认隐藏点文件', out1.indexOf('.hidden') < 0);
-    check('tree 列出嵌套文件', out1.indexOf('a1.txt') >= 0 && out1.indexOf('b1.txt') >= 0);
+    check('tree 默认只显示一级子项', out1.indexOf('a') >= 0 && out1.indexOf('b') >= 0 && out1.indexOf('root.txt') >= 0
+      && out1.indexOf('a1.txt') < 0 && out1.indexOf('b1.txt') < 0,
+      JSON.stringify(out1.replace(/\s+/g, ' ').slice(0, 160)));
     check('tree 输出统计行', /\d+ 个目录，\d+ 个文件/.test(out1));
 
-    const out2 = await runTree('tree -L 1 /TREE_TEST');
-    check('-L 1 限制深度不展开子目录', out2.indexOf('a1.txt') < 0 && out2.indexOf('a') >= 0 && out2.indexOf('b') >= 0,
-      JSON.stringify(out2.replace(/\s+/g, ' ').slice(0, 120)));
+    const out2 = await runTree('tree -L 2 /TREE_TEST');
+    check('-L 2 展开到嵌套子文件', out2.indexOf('a1.txt') >= 0 && out2.indexOf('b1.txt') >= 0,
+      JSON.stringify(out2.replace(/\s+/g, ' ').slice(0, 160)));
 
     const out3 = await runTree('tree -I a /TREE_TEST');
-    check('-I a 排除匹配目录', out3.indexOf('a1.txt') < 0 && out3.indexOf('b1.txt') >= 0,
+    check('-I a 排除匹配目录', !/(├|└)── a(\s|$)/.test(out3) && out3.indexOf('b') >= 0,
       JSON.stringify(out3.replace(/\s+/g, ' ').slice(0, 120)));
 
     const out4 = await runTree('tree -a /TREE_TEST');

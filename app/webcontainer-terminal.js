@@ -738,12 +738,12 @@
       return true;
     }
     if (cmd === 'tree') {
-      // 选项：-a 显示隐藏；-L <n> 限制深度；-I <glob,glob> 排除；其余位置参数是路径。
-      var showAll = false, maxDepth = 0, ignore = [], pathArg = [];
+      // 选项：-a 显示隐藏；-L <n> 展开到第 n 层（默认只看一级）；-I <glob,glob> 排除；其余位置参数是路径。
+      var showAll = false, maxDepth = 1, explicitDepth = false, ignore = [], pathArg = [];
       for (var ti = 0; ti < args.length; ti++) {
         var a = args[ti];
         if (a === '-a' || a === '--all') showAll = true;
-        else if (a === '-L' || a === '--level') maxDepth = parseInt(args[++ti], 10) || 0;
+        else if (a === '-L' || a === '--level') { maxDepth = parseInt(args[++ti], 10) || 0; explicitDepth = true; }
         else if (a === '-I' || a === '--ignore') { if (args[ti + 1]) ignore = String(args[++ti]).split(',').filter(Boolean); }
         else pathArg.push(a);
       }
@@ -786,7 +786,7 @@
       }
       await walk(root, '', 0);
       writeln('\x1b[2m' + dirs + ' 个目录，' + files + ' 个文件' +
-        (maxDepth ? '（深度 ≤ ' + maxDepth + '）' : '') + '\x1b[0m');
+        (explicitDepth ? '（深度 ≤ ' + maxDepth + '）' : '') + '\x1b[0m');
       return true;
     }
     if (cmd === 'cat') {
@@ -860,7 +860,7 @@
       writeln('可用命令（Tab 补全命令与路径）：');
       writeln('  cd [dir]              切换当前目录（支持 .. 和绝对路径）');
       writeln('  ls [dir]              列出目录');
-      writeln('  tree [dir] [-L n] [-I glob] [-a]  查看目录树（默认隐藏点文件）');
+      writeln('  tree [dir] [-L n] [-I glob] [-a]  查看目录树（默认仅一级，-L 展开更深）');
       writeln('  cat <file>            查看文件');
       writeln('  mkdir <dir>           创建目录（含父目录）');
       writeln('  touch <file>          创建空文件');
