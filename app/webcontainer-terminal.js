@@ -26,6 +26,7 @@
   var disposed = false;
   var runningProcesses = []; // 长驻服务进程（npm run dev 等），供 Ctrl+C 终止
   var attachedProcess = null; // 当前占用终端的前台长驻进程；运行期间不接输入
+  var activeSink = null; // 管道执行时捕获命令输出（数组），非 null 时不写终端、不落提示符
 
   var PROJECT = {
     name: 'workspace',
@@ -311,9 +312,11 @@
   }
 
   function write(text) {
-    if (!term) return;
     var s = String(text);
     if (!s) return;
+    // 管道捕获：把命令输出收集起来作为下游 stdin，不写终端。
+    if (activeSink) { activeSink.push(s); return; }
+    if (!term) return;
     // 调试/回归可选钩子：设置 window.__ftcCapture = [] 即可抓到原始输出，
     // 不设置时完全无开销、不影响正常终端行为。
     try { if (window.__ftcCapture && window.__ftcCapture.push) window.__ftcCapture.push(s); } catch (e) {}
@@ -334,7 +337,7 @@
   }
 
   function prompt() {
-    if (!term || attachedProcess) return;
+    if (!term || attachedProcess || activeSink) return;
     if (!atLineStart) write('\r\n');
     write(promptText());
     inputLine = '';
@@ -687,6 +690,8 @@
   // rename/rm/watch 都在这里接上，help 列出的每条都能真跑。
   var fsWatchers = [];
   var COMMANDS = ['cd', 'ls', 'tree', 'cat', 'mkdir', 'touch', 'write', 'mv', 'rm',
+    'cp', 'head', 'tail', 'wc', 'grep', 'find', 'echo', 'sort', 'uniq', 'stat', 'du',
+    'basename', 'dirname', 'seq', 'date', 'whoami', 'uname', 'history', 'env',
     'watch', 'unwatch', 'pwd', 'ps', 'npm', 'node', 'npx',
     'ftc-sync', 'ftc-deps-save', 'ftc-deps-restore', 'ftc-deps-status',
     'ftc-preview', 'clear', 'help'];
@@ -847,10 +852,467 @@
       writeln('已停止监听 ' + path);
       return true;
     }
+    if (await extraFsCommand(inst, cmd, args)) return true;
     return false;
   }
 
+  // 扩展命令：全部基于 WebContainer fs API，不依赖容器里是否装了 coreutils。
+  async function extraFsCommand(inst, cmd, args) {
+    var fs = inst.fs;
+    function usage(msg) { writeln('\x1b[31m' + msg + '\x1b[0m'); return true; }
+    function num(v, dflt) { var n = parseInt(v, 10); return isNaN(n) ? dflt : n; }
+    // path 必须是已解析路径（经 fsPath）；此处不再二次解析，否则 cwd 非空时会
+    // 把 "SH/a.txt" 再前置成 "SH/SH/a.txt"。
+    async function readText(path) { return fs.readFile(path, 'utf8'); }
+    async function readLines(path) {
+      var t = await readText(path);
+      var lines = t.split('\n');
+      if (lines.length && lines[lines.length - 1] === '') lines.pop();
+      return lines;
+    }
+    function globToRe(g) {
+      return new RegExp('^' + String(g).replace(/[.+^${}()|[\]\\]/g, '\\$&')
+        .replace(/\*/g, '.*').replace(/\?/g, '.') + '$');
+    }
+    async function walkFiles(dir, out, base) {
+      var entries;
+      try { entries = await fs.readdir(dir, { encoding: 'utf8', withFileTypes: true }); }
+      catch (e) { return; }
+      for (var i = 0; i < entries.length; i++) {
+        var e = entries[i];
+        var name = typeof e === 'string' ? e : e.name;
+        if (name === '.' || name === '..') continue;
+        var full = (dir === '' || dir === '/' ? '' : dir) + '/' + name;
+        var isDir = typeof e !== 'string' && e.isDirectory && e.isDirectory();
+        if (isDir) await walkFiles(full, out, base);
+        else out.push({ path: full, rel: base ? full.slice(base.length + 1) : full, dir: false });
+      }
+    }
+
+    // cp [-r] <from> <to>
+    if (cmd === 'cp') {
+      var rec = args.some(function (a) { return a === '-r' || a === '-R' || a === '--recursive'; });
+      var operands = args.filter(function (a) { return a.charAt(0) !== '-'; });
+      if (operands.length < 2) return usage('用法：cp [-r] <from> <to>');
+      var src = fsPath(operands[0]), dst = fsPath(operands[1]);
+      async function copyEntry(s, d) {
+        var isDir = false;
+        try { await fs.readdir(s, { encoding: 'utf8' }); isDir = true; } catch (e) {}
+        if (isDir) {
+          if (!rec) { writeln('\x1b[33mcp: 略过目录 ' + s + '（用 -r 递归复制）\x1b[0m'); return; }
+          await fs.mkdir(d, { recursive: true });
+          var ents = await fs.readdir(s, { encoding: 'utf8', withFileTypes: true });
+          for (var i = 0; i < ents.length; i++) {
+            var nm = typeof ents[i] === 'string' ? ents[i] : ents[i].name;
+            await copyEntry(s + '/' + nm, d + '/' + nm);
+          }
+        } else {
+          await ensureParentDirs(inst, d);
+          // WebContainer fs：不带 encoding 返回 Uint8Array，直接写入即二进制安全。
+          var buf = await fs.readFile(s);
+          await fs.writeFile(d, buf);
+        }
+      }
+      try { await copyEntry(src, dst); }
+      catch (e) { writeln('\x1b[31mcp: ' + ((e && e.message) || e) + '\x1b[0m'); }
+      return true;
+    }
+
+    // head [-n N] <file> / tail [-n N] <file>
+    if (cmd === 'head' || cmd === 'tail') {
+      var n = 10, file = null;
+      for (var i = 0; i < args.length; i++) {
+        if (args[i] === '-n' && args[i + 1] != null) n = num(args[++i], 10);
+        else if (/^-\d+$/.test(args[i])) n = num(args[i].slice(1), 10);
+        else if (args[i].charAt(0) !== '-') file = args[i];
+      }
+      if (!file) return usage('用法：' + cmd + ' [-n N] <file>');
+      try {
+        var lines = await readLines(fsPath(file));
+        var picked = cmd === 'head' ? lines.slice(0, n) : lines.slice(Math.max(0, lines.length - n));
+        writeln(picked.join('\n'));
+      } catch (e) { writeln('\x1b[31m' + cmd + ': ' + ((e && e.message) || e) + '\x1b[0m'); }
+      return true;
+    }
+
+    // wc [-l|-w|-c] <file...>（多文件逐行输出并合计）
+    if (cmd === 'wc') {
+      var flag = args.find(function (a) { return a === '-l' || a === '-w' || a === '-c'; });
+      var targets = args.filter(function (a) { return a.charAt(0) !== '-'; });
+      if (!targets.length) return usage('用法：wc [-l|-w|-c] <file...>');
+      var sumL = 0, sumW = 0, sumB = 0;
+      try {
+        for (var wi = 0; wi < targets.length; wi++) {
+          var text = await readText(fsPath(targets[wi]));
+          var lc = text.split('\n').length - (text.charAt(text.length - 1) === '\n' ? 1 : 0);
+          var wc = text.trim() ? text.trim().split(/\s+/).length : 0;
+          var bc = new TextEncoder().encode(text).length;
+          sumL += lc; sumW += wc; sumB += bc;
+          writeln((flag === '-l' ? lc : flag === '-w' ? wc : flag === '-c' ? bc : lc + ' ' + wc + ' ' + bc) + ' ' + targets[wi]);
+        }
+        if (targets.length > 1) {
+          writeln((flag === '-l' ? sumL : flag === '-w' ? sumW : flag === '-c' ? sumB : sumL + ' ' + sumW + ' ' + sumB) + ' total');
+        }
+      } catch (e) { writeln('\x1b[31mwc: ' + ((e && e.message) || e) + '\x1b[0m'); }
+      return true;
+    }
+
+    // grep [-i] [-n] [-r] [-v] <pattern> [file|dir]
+    if (cmd === 'grep') {
+      var ci = false, ln = false, rv = false, inv = false, pat = null, src2 = null;
+      for (var i = 0; i < args.length; i++) {
+        var a = args[i];
+        if (a === '-i') ci = true;
+        else if (a === '-n') ln = true;
+        else if (a === '-r' || a === '-R') rv = true;
+        else if (a === '-v') inv = true;
+        else if (a.charAt(0) === '-') { /* 忽略未知选项 */ }
+        else if (pat === null) pat = a;
+        else src2 = a;
+      }
+      if (pat === null) return usage('用法：grep [-i] [-n] [-r] [-v] <pattern> [file|dir]');
+      var re;
+      try { re = new RegExp(pat, ci ? 'i' : ''); }
+      catch (e) { return usage('grep: 无效的正则表达式：' + pat); }
+      try {
+        var files = [];
+        if (src2) {
+          var isDir = false;
+          try { await fs.readdir(fsPath(src2), { encoding: 'utf8' }); isDir = true; } catch (e) {}
+          if (isDir || rv) {
+            var base2 = fsPath(src2);
+            await walkFiles(base2, files, base2);
+          } else files.push({ path: fsPath(src2), rel: src2 });
+        } else {
+          var cur = fsPath('.');
+          await walkFiles(cur, files, cur);
+        }
+        var hits = 0;
+        for (var f = 0; f < files.length; f++) {
+          var lines;
+          try { lines = await readLines(files[f].path); } catch (e) { continue; }
+          for (var k = 0; k < lines.length; k++) {
+            var match = re.test(lines[k]);
+            if (inv ? !match : match) {
+              hits++;
+              var prefix = files.length > 1 ? files[f].rel + ':' : '';
+              writeln(prefix + (ln ? (k + 1) + ':' : '') + lines[k]);
+            }
+          }
+        }
+        if (!hits && inv === false) { /* 无匹配，与真实 grep 一致静默退出 */ }
+      } catch (e) { writeln('\x1b[31mgrep: ' + ((e && e.message) || e) + '\x1b[0m'); }
+      return true;
+    }
+
+    // find [path] [-name glob] [-type f|d]
+    if (cmd === 'find') {
+      var root2 = '.', namePat = null, typeF = null;
+      for (var i = 0; i < args.length; i++) {
+        if (args[i] === '-name' && args[i + 1] != null) namePat = args[++i];
+        else if (args[i] === '-type' && args[i + 1] != null) typeF = args[++i];
+        else if (args[i].charAt(0) !== '-') root2 = args[i];
+      }
+      var base3 = fsPath(root2);
+      var list = [];
+      try { await walkFiles(base3, list, base3); }
+      catch (e) { return usage('find: 无法读取 ' + root2); }
+      var nameRe = namePat ? globToRe(namePat) : null;
+      var out3 = list.filter(function (x) {
+        if (typeF === 'f' && x.dir) return false;
+        if (typeF === 'd' && !x.dir) return false;
+        if (nameRe && !nameRe.test(x.rel.split('/').pop())) return false;
+        return true;
+      });
+      writeln(out3.map(function (x) { return (root2 === '.' ? './' : root2 + '/') + x.rel; }).join('\n'));
+      return true;
+    }
+
+    // echo [-n] <text...>
+    if (cmd === 'echo') {
+      var noNl = args[0] === '-n';
+      var body = args.slice(noNl ? 1 : 0).join(' ');
+      if (noNl) write(body); else writeln(body);
+      return true;
+    }
+
+    // sort [-r] [-u] <file>
+    if (cmd === 'sort') {
+      var rev = args.indexOf('-r') >= 0, uniqOnly = args.indexOf('-u') >= 0;
+      var f4 = args.find(function (a) { return a.charAt(0) !== '-'; });
+      if (!f4) return usage('用法：sort [-r] [-u] <file>');
+      try {
+        var ls4 = await readLines(fsPath(f4));
+        ls4.sort(function (a, b) { return a.localeCompare(b); });
+        if (rev) ls4.reverse();
+        if (uniqOnly) ls4 = ls4.filter(function (v, i, arr) { return i === 0 || v !== arr[i - 1]; });
+        writeln(ls4.join('\n'));
+      } catch (e) { writeln('\x1b[31msort: ' + ((e && e.message) || e) + '\x1b[0m'); }
+      return true;
+    }
+
+    // uniq [-c] <file>
+    if (cmd === 'uniq') {
+      var cnt = args.indexOf('-c') >= 0;
+      var f5 = args.find(function (a) { return a.charAt(0) !== '-'; });
+      if (!f5) return usage('用法：uniq [-c] <file>');
+      try {
+        var ls5 = await readLines(fsPath(f5)), res5 = [];
+        for (var i = 0; i < ls5.length; i++) {
+          var c = 1;
+          while (i + 1 < ls5.length && ls5[i + 1] === ls5[i]) { c++; i++; }
+          res5.push((cnt ? String(c).padStart(7) + ' ' : '') + ls5[i]);
+        }
+        writeln(res5.join('\n'));
+      } catch (e) { writeln('\x1b[31muniq: ' + ((e && e.message) || e) + '\x1b[0m'); }
+      return true;
+    }
+
+    // stat <file|dir>
+    if (cmd === 'stat') {
+      var f6 = args.find(function (a) { return a.charAt(0) !== '-'; });
+      if (!f6) return usage('用法：stat <path>');
+      var p6 = fsPath(f6);
+      try {
+        var info6 = fs.stat ? await fs.stat(p6) : null;
+        var size6 = info6 && info6.size != null ? info6.size : '?';
+        var type6 = info6 && info6.isDirectory ? (info6.isDirectory() ? '目录' : '文件') : '?';
+        writeln('  File: ' + f6);
+        writeln('  Type: ' + type6);
+        writeln('  Size: ' + size6);
+      } catch (e) { writeln('\x1b[31mstat: ' + ((e && e.message) || e) + '\x1b[0m'); }
+      return true;
+    }
+
+    // du [-h] [dir]
+    if (cmd === 'du') {
+      var human = args.indexOf('-h') >= 0;
+      var d7 = args.find(function (a) { return a.charAt(0) !== '-'; }) || '.';
+      var files7 = [];
+      try { await walkFiles(fsPath(d7), files7, fsPath(d7)); }
+      catch (e) { return usage('du: 无法读取 ' + d7); }
+      var total7 = 0;
+      for (var i = 0; i < files7.length; i++) {
+        try {
+          var b = await fs.readFile(files7[i].path);
+          total7 += b.byteLength || b.length || 0;
+        } catch (e) {}
+      }
+      var show7 = human ? (total7 / 1048576).toFixed(1) + 'M' : String(total7);
+      writeln(show7 + '\t' + d7);
+      return true;
+    }
+
+    // basename <path> / dirname <path>
+    if (cmd === 'basename' || cmd === 'dirname') {
+      var p8 = args[0];
+      if (!p8) return usage('用法：' + cmd + ' <path>');
+      var parts8 = String(p8).replace(/\/+$/, '').split('/');
+      if (cmd === 'basename') writeln(parts8.pop() || '/');
+      else writeln(parts8.slice(0, -1).join('/') || '/');
+      return true;
+    }
+
+    // seq <n> / seq <a> <b> / seq <a> <step> <b>
+    if (cmd === 'seq') {
+      var ns = args.map(function (a) { return num(a, NaN); }).filter(function (n) { return !isNaN(n); });
+      if (!ns.length) return usage('用法：seq <n> 或 seq <a> <b> 或 seq <a> <step> <b>');
+      var start9 = ns.length === 1 ? 1 : ns[0];
+      var step9 = ns.length === 3 ? ns[1] : 1;
+      var end9 = ns.length === 1 ? ns[0] : ns[ns.length - 1];
+      var seq9 = [];
+      if (step9 === 0) return usage('seq: 步长不能为 0');
+      for (var v = start9; step9 > 0 ? v <= end9 : v >= end9; v += step9) {
+        seq9.push(v);
+        if (seq9.length > 100000) break;
+      }
+      writeln(seq9.join('\n'));
+      return true;
+    }
+
+    // date / whoami / uname / history / env
+    if (cmd === 'date') {
+      var d = new Date();
+      writeln(d.toString());
+      return true;
+    }
+    if (cmd === 'whoami') { writeln('user'); return true; }
+    if (cmd === 'uname') {
+      var a9 = args.indexOf('-a') >= 0;
+      writeln(a9 ? 'Linux webcontainer 5.10.0 WebContainer x86_64 GNU/Linux' : 'Linux');
+      return true;
+    }
+    if (cmd === 'history') {
+      writeln(history.map(function (h, i) { return String(i + 1).padStart(4) + '  ' + h; }).join('\n'));
+      return true;
+    }
+    if (cmd === 'env') {
+      writeln('PWD=/' + cwd);
+      writeln('HOME=/');
+      writeln('SHELL=/bin/jsh');
+      writeln('TERM=xterm-256color');
+      return true;
+    }
+    return false;
+  }
+
+  // ---- shell 层：通配符展开、管道、重定向。全部基于现有 executeSimple ----
+  // 按顶层分隔符拆行，忽略引号内的分隔符。
+  function splitTopLevel(line, seps) {
+    var out = [], cur = '', quote = null, depth = 0;
+    for (var i = 0; i < line.length; i++) {
+      var ch = line.charAt(i);
+      if (quote) {
+        cur += ch;
+        if (ch === quote && line.charAt(i - 1) !== '\\') quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+      if (ch === '\\' && i + 1 < line.length) { cur += ch + line.charAt(++i); continue; }
+      if (seps.indexOf(ch) >= 0) { out.push(cur); cur = ''; continue; }
+      cur += ch;
+    }
+    out.push(cur);
+    return out;
+  }
+
+  // 带引号标记的 tokenize：quoted=true 的 token 不做 glob 展开（引号内是字面量）。
+  function spawnArgsDetailed(input) {
+    var out = [], re = /"([^"]*)"|'([^']*)'|(\S+)/g, m;
+    while ((m = re.exec(input))) {
+      if (m[1] !== undefined) out.push({ text: m[1], quoted: true });
+      else if (m[2] !== undefined) out.push({ text: m[2], quoted: true });
+      else out.push({ text: m[3], quoted: false });
+    }
+    return out;
+  }
+
+  // 展开一个 glob token 为匹配路径列表（基于当前 cwd）。无通配符返回原样。
+  async function expandGlobToken(inst, token) {
+    if (!/[*?]/.test(token)) return [token];
+    // 拆成目录部分 + 模式部分
+    var slash = token.lastIndexOf('/');
+    var dirPart = slash >= 0 ? token.slice(0, slash) : '';
+    var pattern = slash >= 0 ? token.slice(slash + 1) : token;
+    var re = new RegExp('^' + pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*/g, '.*').replace(/\?/g, '.') + '$');
+    var targetDir = fsPath(dirPart || '.');
+    var names;
+    try { names = await inst.fs.readdir(targetDir, { encoding: 'utf8' }); }
+    catch (e) { return [token]; }
+    var matched = names.filter(function (n) { return n !== '.' && n !== '..' && re.test(n); })
+      .sort().map(function (n) { return (dirPart ? dirPart + '/' : '') + n; });
+    return matched.length ? matched : [token];
+  }
+
+  // shell 主入口。返回 true 表示已处理（含 shell 元字符），false 表示交给简单执行。
+  async function runShell(line) {
+    var inst = await boot();
+
+    // 1) 通配符展开：只展开未加引号且含 glob 的参数（引号内是字面量，如 find -name "*.txt"）。
+    var tokens = spawnArgsDetailed(line);
+    var hadGlob = tokens.some(function (t) { return !t.quoted && /[*?]/.test(t.text); });
+    if (hadGlob) {
+      var expanded = [];
+      for (var i = 0; i < tokens.length; i++) {
+        if (!tokens[i].quoted && /[*?]/.test(tokens[i].text)) {
+          var xs = await expandGlobToken(inst, tokens[i].text);
+          expanded = expanded.concat(xs.map(function (x) { return { text: x, quoted: false }; }));
+        } else {
+          expanded.push(tokens[i]);
+        }
+      }
+      line = expanded.map(function (t) { return t.quoted ? '"' + t.text.replace(/"/g, '\\"') + '"' : t.text; }).join(' ');
+    }
+
+    // 2) 重定向：只在整行末尾取 > 或 >>，且不在引号内。
+    var redir = null; // { target, append }
+    var gtPos = -1, gtLen = 0, append = false, quote = null;
+    for (var i = 0; i < line.length; i++) {
+      var ch = line.charAt(i);
+      if (quote) { if (ch === quote && line.charAt(i - 1) !== '\\') quote = null; continue; }
+      if (ch === '"' || ch === "'") { quote = ch; continue; }
+      if (ch === '>') {
+        if (line.charAt(i + 1) === '>') { gtPos = i; gtLen = 2; append = true; i++; }
+        else { gtPos = i; gtLen = 1; append = false; }
+      }
+    }
+    if (gtPos >= 0) {
+      var target = line.slice(gtPos + gtLen).trim();
+      if (!target) { writeln('\x1b[31mshell: 重定向缺少目标文件\x1b[0m'); prompt(); return true; }
+      redir = { target: target, append: append };
+      line = line.slice(0, gtPos).trim();
+    }
+
+    // 3) 管道：按顶层 | 拆分。
+    var segments = splitTopLevel(line, ['|']).map(function (s) { return s.trim(); }).filter(Boolean);
+
+    if (segments.length <= 1 && !redir) {
+      // 只有 glob 展开、没有管道/重定向：执行展开后的命令（executeSimple 会落提示符）。
+      if (hadGlob) { await executeSimple(line); return true; }
+      return false; // 无 shell 操作，交回简单执行
+    }
+
+    // 4) 顺序执行每段，输出作为下一段 stdin（用隐藏临时文件承载）。
+    var tmpFile = fsPath('.') ? fsPath('.') + '/.__ftc_pipe' : '.__ftc_pipe';
+    var pipeIn = null; // 上一段输出文本
+    var finalOut = '';
+    for (var s = 0; s < segments.length; s++) {
+      var seg = segments[s];
+      // 把上一段输出写入临时文件，并作为本段最后一个参数注入。
+      if (pipeIn !== null) {
+        try { await inst.fs.writeFile(tmpFile, pipeIn, 'utf8'); }
+        catch (e) { writeln('\x1b[31mshell: 无法写管道临时文件：' + e.message + '\x1b[0m'); break; }
+        seg = seg + ' ' + tmpFile;
+      }
+      var sink = [];
+      var prevSink = activeSink;
+      activeSink = sink;
+      try { await executeSimple(seg); }
+      catch (e) { sink.push('\x1b[31mshell: ' + ((e && e.message) || e) + '\x1b[0m\r\n'); }
+      activeSink = prevSink;
+      var text = sink.join('');
+      // 去掉 ANSI 与捕获里可能的提示符残片
+      text = text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').replace(/\x1b\[[0-9;]*m/g, '');
+      // 提取提示符之前的正文（提示符形如 " /path $ "）
+      var pm = text.search(/\s\/[^\s]*\s\$\s?$/);
+      if (pm >= 0) text = text.slice(0, pm);
+      finalOut = text;
+      pipeIn = text;
+    }
+
+    // 5) 输出结果：重定向写文件，否则打印到终端。
+    if (redir) {
+      var dest = fsPath(redir.target);
+      try {
+        var content = finalOut.replace(/\r\n/g, '\n').replace(/\n$/, '');
+        if (redir.append) {
+          var old = '';
+          try { old = await inst.fs.readFile(dest, 'utf8'); } catch (e) {}
+          content = old.replace(/\n$/, '') + '\n' + content;
+        }
+        await ensureParentDirs(inst, dest);
+        await inst.fs.writeFile(dest, content, 'utf8');
+      } catch (e) { writeln('\x1b[31mshell: 重定向失败：' + e.message + '\x1b[0m'); }
+    } else {
+      writeln(finalOut.replace(/\n$/, ''));
+    }
+    // 清理临时文件
+    try { await inst.fs.rm(tmpFile); } catch (e) {}
+    prompt();
+    return true;
+  }
+
   async function execute(raw) {
+    // shell 元字符检测：管道 |、重定向 >、通配符 * ? 交给 runShell。
+    var trimmed = String(raw || '').trim();
+    if (/[|>]/.test(trimmed) || /[*?]/.test(trimmed)) {
+      if (await runShell(trimmed)) return;
+    }
+    return executeSimple(raw);
+  }
+
+  async function executeSimple(raw) {
     var line = String(raw || '').trim();
     if (!line) { prompt(); return; }
     history.push(line);
@@ -858,6 +1320,10 @@
     if (line === 'clear') { term.clear(); prompt(); return; }
     if (line === 'help') {
       writeln('可用命令（Tab 补全命令与路径）：');
+      writeln('  ── shell 特性 ──');
+      writeln('  管道 |            如 cat a.txt | grep apple | head -2');
+      writeln('  重定向 > / >>     如 grep apple a.txt > out.txt（>> 追加）');
+      writeln('  通配符 * ?        如 wc -l *.txt、cat /SH/*.txt');
       writeln('  cd [dir]              切换当前目录（支持 .. 和绝对路径）');
       writeln('  ls [dir]              列出目录');
       writeln('  tree [dir] [-L n] [-I glob] [-a]  查看目录树（默认仅一级，-L 展开更深）');
@@ -867,6 +1333,20 @@
       writeln('  write <file> <text>   写入文本');
       writeln('  mv <from> <to>        重命名/移动');
       writeln('  rm [-r] <path>        删除文件或目录');
+      writeln('  cp [-r] <from> <to>   复制文件/目录（-r 递归）');
+      writeln('  head [-n N] <file>    显示前 N 行（默认 10）');
+      writeln('  tail [-n N] <file>    显示后 N 行（默认 10）');
+      writeln('  wc [-l|-w|-c] <file>  统计行/词/字节数');
+      writeln('  grep [-inrv] <pat>    按正则搜索内容（-i 忽略大小写 -n 行号 -r 递归 -v 反选）');
+      writeln('  find [dir] [-name g]  查找文件（-name glob / -type f|d）');
+      writeln('  echo [-n] <text>      输出文本（-n 不换行）');
+      writeln('  sort [-r] [-u] <file> 排序行（-r 倒序 -u 去重）');
+      writeln('  uniq [-c] <file>      去重相邻行（-c 计次）');
+      writeln('  stat <path>           查看文件信息');
+      writeln('  du [-h] [dir]         统计目录大小（-h 人类可读）');
+      writeln('  basename / dirname    取路径末段 / 目录部分');
+      writeln('  seq <a> [b] [c]       生成数字序列');
+      writeln('  date / whoami / uname / history / env  系统信息');
       writeln('  watch [dir]           监听容器内文件变化');
       writeln('  unwatch [dir]         停止监听');
       writeln('  pwd                   当前目录');
