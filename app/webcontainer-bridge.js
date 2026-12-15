@@ -28,6 +28,7 @@
   var devServerProcess = null; // 全局唯一的 dev server，重复点运行不再起第二个
   var serverHook = false;
   var commandsPromise = null;
+  var depsInstallPromise = null; // npm install / 缓存恢复的并发锁，防止重复装两次
 
   function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
@@ -324,6 +325,10 @@
   // 工作区项目声明了依赖但容器里没装过时，先跑一次 npm install。
   // 不装的话 `npm run dev` 只会得到 "jsh: command not found: vite"，
   // 一键运行形同虚设。已装过（node_modules 存在）则跳过，避免每次 60 秒。
+  //
+  // 关键：容器 FS 是内存态，刷新页面后 node_modules 会消失。所以容器里没有
+  // 依赖时，第一选择是从本地工作区缓存整棵挂回（亚秒级），而不是立刻 npm
+  // install（要从 CDN 重下、卡几分钟）。只有缓存不可用才真正安装。
   async function installDepsIfNeeded(inst, tree) {
     var pkgNode = tree && tree['package.json'];
     var count = 0;
@@ -335,10 +340,38 @@
       } catch (e) { /* 坏 package.json 跳过 */ }
     }
     if (!count) return;
+    // 并发锁：run() 可能被运行按钮和快捷键同时触发，两个 npm install 并行会
+    // 互相抢 CDN 和容器 FS，表现为"卡很久"。同一时刻只跑一次，后来者复用。
+    if (depsInstallPromise) return depsInstallPromise;
+    depsInstallPromise = doInstallDeps(inst, count).then(function (r) {
+      depsInstallPromise = null;
+      return r;
+    }, function (e) {
+      depsInstallPromise = null;
+      throw e;
+    });
+    return depsInstallPromise;
+  }
+
+  async function doInstallDeps(inst, count) {
+    var sync = window.FTCWorkspaceSync;
+    // 容器里已经有依赖，直接用。
     try {
-      await inst.fs.readdir('node_modules', { encoding: 'utf8' });
-      return; // 已安装
-    } catch (e) { /* 不存在，继续安装 */ }
+      var names = await inst.fs.readdir('node_modules', { encoding: 'utf8' });
+      if (names && names.length) return;
+    } catch (e) { /* 不存在，先试本地缓存 */ }
+
+    // 优先从本地工作区缓存恢复，免去重下。
+    if (sync && sync.restoreDepsToWorkspace) {
+      try {
+        var r = await sync.restoreDepsToWorkspace(inst);
+        if (r && r.restored) {
+          log('\x1b[2m✓ 已从本地缓存恢复 ' + r.files + ' 个依赖文件，跳过 npm install\x1b[0m\n');
+          return;
+        }
+      } catch (e) { /* 缓存恢复失败，落到 npm install */ }
+    }
+
     log('检测到 ' + count + ' 个依赖未安装，先执行 npm install…\n');
     // 超时只让本次等待结束，绝不能 kill currentProcess —— 那时它可能已经是
     // 后面启动的 dev server，误杀会让 vite 无声退出。
@@ -348,19 +381,16 @@
     ]);
     if (code !== 0) log('\x1b[33mnpm install 退出码 ' + code + '，仍尝试启动项目\x1b[0m\n');
     // 装完立刻写回本地工作区，下次刷新页面直接挂回容器，不再从 CDN 重下。
-    if (code === 0) {
-      var sync = window.FTCWorkspaceSync;
-      if (sync && sync.saveDepsToWorkspace) {
-        try {
-          var r = await sync.saveDepsToWorkspace(inst, {
-            onProgress: function (s) {
-              log('\r\x1b[2K\x1b[2m  正在缓存依赖 ' + (s.files || 0) + ' 个文件…\x1b[0m', true);
-            }
-          });
-          log('\r\x1b[2K\x1b[2m✓ 依赖已缓存到本地工作区（' + r.files + ' 个文件），下次启动免安装\x1b[0m\n');
-        } catch (e) {
-          log('\x1b[33m[提示] 依赖缓存跳过：' + ((e && e.message) || e) + '\x1b[0m\n');
-        }
+    if (code === 0 && sync && sync.saveDepsToWorkspace) {
+      try {
+        var saved = await sync.saveDepsToWorkspace(inst, {
+          onProgress: function (s) {
+            log('\r\x1b[2K\x1b[2m  正在缓存依赖 ' + (s.files || 0) + ' 个文件…\x1b[0m', true);
+          }
+        });
+        log('\r\x1b[2K\x1b[2m✓ 依赖已缓存到本地工作区（' + saved.files + ' 个文件），下次启动免安装\x1b[0m\n');
+      } catch (e) {
+        log('\x1b[33m[提示] 依赖缓存跳过：' + ((e && e.message) || e) + '\x1b[0m\n');
       }
     }
   }

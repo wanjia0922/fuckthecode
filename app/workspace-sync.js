@@ -604,7 +604,7 @@
     return parts.join('/');
   }
 
-  function analyzeDepsLinks(files, containerLinks) {
+  function analyzeDepsLinks(files, containerLinks, allowMissingBinFile) {
     var byPath = Object.create(null);
     files.forEach(function (f) { byPath[f.path] = f; });
     var links = [];
@@ -635,7 +635,10 @@
         if (!name || !target || /[/\\]/.test(name)) return;
         var linkPath = '.bin/' + name;
         var rel = '../' + pkgDir + '/' + target;
-        if (!byPath[linkPath] || skip[linkPath]) return;
+        // 写回本地时 .bin 链接不落文件，只建目录。所以恢复场景不能要求
+        // byPath[linkPath] 存在，只要包的 package.json#bin 声明了就重建链接。
+        if (skip[linkPath]) return;
+        if (!allowMissingBinFile && !byPath[linkPath]) return;
         skip[linkPath] = true;
         links.push({ path: linkPath, target: rel });
         executables.push(DEPS_DIR + '/' + pkgDir + '/' + target);
@@ -924,7 +927,14 @@
     }).then(function (meta) {
       if (!rootHandle) return { restored: false, reason: 'no-workspace' };
       depsMeta = meta;
-      if (!meta || meta.version !== DEPS_VERSION) return { restored: false, reason: 'no-cache', signature: sig };
+      // v1 缓存（VERSION 1）是升级前写的：只有 files/bytes，没有 links/executables，
+      // 但 node_modules 实体文件都在。恢复时 readHandleDeps 直接读磁盘真实文件，
+      // analyzeDepsLinks 又能从各包 package.json#bin 反推 .bin 符号链接，
+      // 所以 v1 缓存完全能按 v2 逻辑挂回容器，不必让用户白等一次 npm install。
+      // 只认 1 和当前版本；更早或更晚的版本仍判 no-cache。
+      if (!meta || (meta.version !== 1 && meta.version !== DEPS_VERSION)) {
+        return { restored: false, reason: 'no-cache', signature: sig };
+      }
       if (meta.signature !== sig) {
         return { restored: false, reason: 'stale', signature: sig, cached: meta.signature };
       }
@@ -938,14 +948,22 @@
       if (early) return early;
       return readHandleDeps(rootHandle, opts.onProgress).then(function (res) {
         if (!res.files.length) return { restored: false, reason: 'empty-cache', signature: sig };
-        return wc.mount({ node_modules: { directory: treeFromDeps(res.files, depsMeta && depsMeta.links) } })
+        // 不盲信 manifest 的 links/executables：v1 缓存根本没有这两个字段，
+        // 而且磁盘文件才是真实来源。从磁盘上的各包 package.json#bin 反推链接，
+        // 既能复活 v1 缓存，也避免 manifest 与磁盘不一致时 .bin 变普通文件。
+        // v2 manifest 里已经记了链接，优先用它（target 最准确）；v1 没有则从
+        // 磁盘上的包 package.json#bin 反推。两者都允许 .bin 目录里没有实体文件。
+        var linkInfo = analyzeDepsLinks(res.files,
+          depsMeta && depsMeta.links, true);
+        var writeFiles = res.files.filter(function (f) { return !linkInfo.skip[f.path]; });
+        return wc.mount({ node_modules: { directory: treeFromDeps(writeFiles, linkInfo.links) } })
           .then(function () {
-            return chmodDeps(wc, depsMeta && depsMeta.executables).then(function (chmodded) {
+            return chmodDeps(wc, linkInfo.executables).then(function (chmodded) {
               depsCacheKey = key;
               return {
-                restored: true, root: rootHandle.name, files: res.stats.files,
+                restored: true, root: rootHandle.name, files: writeFiles.length,
                 bytes: res.stats.bytes, signature: sig, chmodded: chmodded,
-                links: (depsMeta && depsMeta.links || []).length
+                links: linkInfo.links.length
               };
             });
           });
