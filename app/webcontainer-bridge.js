@@ -353,6 +353,52 @@
     return depsInstallPromise;
   }
 
+  // 真正等到 npm install 结束：只有 proc.exit 才算装完。
+  // 之前在 doInstallDeps 里用 240s 的 Promise.race 假超时，超时后进程还在后台装，
+  // 代码却已经往下启动 dev server —— 依赖未就绪 → "jsh: command not found: vite"；
+  // 等后台装完再点一次运行又秒好，这正是"报错后立刻可以运行"的根因。
+  // 这里给一个足够长的兜底超时，超时则 kill 并返回 -1，绝不让半装状态流到下一步。
+  function spawnInstallAndWait(cmd, args, timeoutMs) {
+    return wc.spawn(cmd, args).then(function (proc) {
+      currentProcess = proc;
+      proc.output.pipeTo(new WritableStream({
+        write: function (chunk) {
+          var raw = String(chunk);
+          lastOutput += raw.replace(/\u001b\[[0-9;]*m/g, '');
+          if (termApi() && termApi().stream) termApi().stream(raw);
+          else if (termApi()) termApi().write(raw);
+        }
+      })).catch(function () {});
+      var startedAt = Date.now();
+      var ticker = setInterval(function () {
+        var t = termApi();
+        if (t && t.stream) {
+          var sec = Math.round((Date.now() - startedAt) / 1000);
+          t.stream('\x1b[2m  …仍在下载/安装依赖 ' + sec + 's\x1b[0m\n');
+        }
+      }, 20000);
+      return new Promise(function (resolve, reject) {
+        var timer = setTimeout(function () {
+          clearInterval(ticker);
+          try { proc.kill(); } catch (e) {}
+          if (currentProcess === proc) currentProcess = null;
+          resolve(-1);
+        }, timeoutMs);
+        proc.exit.then(function (code) {
+          clearInterval(ticker);
+          clearTimeout(timer);
+          if (currentProcess === proc) currentProcess = null;
+          resolve(code);
+        }, function (e) {
+          clearInterval(ticker);
+          clearTimeout(timer);
+          if (currentProcess === proc) currentProcess = null;
+          reject(e);
+        });
+      });
+    });
+  }
+
   async function doInstallDeps(inst, count) {
     var sync = window.FTCWorkspaceSync;
     // 容器里已经有依赖，直接用。
@@ -373,15 +419,18 @@
     }
 
     log('检测到 ' + count + ' 个依赖未安装，先执行 npm install…\n');
-    // 超时只让本次等待结束，绝不能 kill currentProcess —— 那时它可能已经是
-    // 后面启动的 dev server，误杀会让 vite 无声退出。
-    var code = await Promise.race([
-      spawnAndWait('npm', ['install']),
-      wait(240000).then(function () { return -1; })
-    ]);
-    if (code !== 0) log('\x1b[33mnpm install 退出码 ' + code + '，仍尝试启动项目\x1b[0m\n');
+    log('\x1b[2m  首次需从 npm 源下载依赖，可能要几分钟，请勿关闭页面。\x1b[0m\n');
+    // 15 分钟兜底：真正等安装结束才继续。绝不带着半装的 node_modules 去启动 dev server。
+    var code = await spawnInstallAndWait('npm', ['install'], 15 * 60 * 1000);
+    if (code !== 0) {
+      // 抛错让 run() 的 catch 收尾并停止，dev server 不会被启动。
+      throw new Error(code === -1
+        ? 'npm install 超时，已停止运行。请检查网络后重试。'
+        : 'npm install 失败（退出码 ' + code + '），已停止运行，未启动 dev server。');
+    }
     // 装完立刻写回本地工作区，下次刷新页面直接挂回容器，不再从 CDN 重下。
-    if (code === 0 && sync && sync.saveDepsToWorkspace) {
+    // 这一步也会覆盖僵尸 manifest（签名在但 node_modules 实体缺失）。
+    if (sync && sync.saveDepsToWorkspace) {
       try {
         var saved = await sync.saveDepsToWorkspace(inst, {
           onProgress: function (s) {

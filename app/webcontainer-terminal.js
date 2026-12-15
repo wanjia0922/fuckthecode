@@ -935,7 +935,9 @@
       }
       if (cmd === 'node' && !args.length) args = ['index.js'];
       var isInstall = cmd === 'npm' && (args[0] === 'install' || args[0] === 'i' || args[0] === 'add');
-      var timeout = isInstall ? 180000 : 60000;
+      // 首次 npm install 要从 npm 源拉几十 MB，无痕/冷启动下可能几分钟。
+      // 180s 太短会把正常下载误判成超时并 kill 进程，装到一半留下残缺 node_modules。
+      var timeout = isInstall ? 15 * 60 * 1000 : 60000;
       var exitCode = await runProcess(cmd, args, timeout);
       // 装完立刻把依赖写回本地工作区：下次刷新页面直接从本地挂回容器，
       // 不用再从 CDN 重下。失败只提示，不影响本次安装结果。
