@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build-all.mjs",
+    "build:moonc": "node scripts/build-moonbit-compiler.mjs",
     "pack": "node scripts/pack-release.mjs",
     "serve": "node scripts/serve.mjs",
     "deploy": "node scripts/deploy.mjs",
@@ -18,7 +19,9 @@
     "verify:ui": "node scripts/verify-extension-ui.cjs"
   },
   "devDependencies": {
+    "@moonbit/moonpad-monaco": "0.2.0",
     "@webcontainer/api": "^1.6.4",
+    "esbuild": "^0.28.2",
     "playwright-core": "^1.58.0",
     "wrangler": "^4.171.0"
   }

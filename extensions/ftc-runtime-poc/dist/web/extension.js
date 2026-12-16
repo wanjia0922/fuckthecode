@@ -58,7 +58,8 @@ function activate(context) {
       report({ cmd: "ping", error: (e && e.message) || String(e) });
     }
     try {
-      const r = await request("runCapture", { command: "echo FTC_POC_OK" }, 15000);
+      // 首次 WebContainer.boot() 在冷缓存下可能要几十秒，15s 会误判超时。
+      const r = await request("runCapture", { command: "echo FTC_POC_OK" }, 60000);
       report({ cmd: "run", output: r });
     } catch (e) {
       report({ cmd: "run", error: (e && e.message) || String(e) });

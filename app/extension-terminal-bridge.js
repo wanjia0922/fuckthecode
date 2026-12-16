@@ -32,9 +32,9 @@
   var pyLoading = null;
   var pyRunActive = null; // { id, onChunk }
 
-  // MoonBit / WASI wasm 运行时
+  // MoonBit / WASI wasm 运行时（同一个 worker 也做浏览器内 .mbt 编译）
   var wasmWorker = null;
-  var wasmRunActive = null;
+  var wasmRuns = new Map();
 
   function wasmEnsure() {
     if (wasmWorker) return Promise.resolve(wasmWorker);
@@ -44,12 +44,14 @@
       wasmWorker.onmessage = function (e) {
         var m = e.data || {};
         if (m.type === 'chunk') {
-          if (wasmRunActive && wasmRunActive.id === m.id) wasmRunActive.onChunk(m.text);
+          var active = wasmRuns.get(m.id);
+          if (active) active.onChunk(m.text);
         } else if (m.type === 'done') {
-          if (wasmRunActive && wasmRunActive.id === m.id) {
-            var run = wasmRunActive; wasmRunActive = null;
+          var run = wasmRuns.get(m.id);
+          if (run) {
+            wasmRuns.delete(m.id);
             clearTimeout(run.timer);
-            if (m.ok === false) run.reject(new Error(m.error || 'wasm error'));
+            if (m.ok === false) run.reject(new Error(m.error || 'MoonBit 运行失败'));
             else run.resolve('');
           }
         }
@@ -59,19 +61,36 @@
     });
   }
 
-  function wasmRun(payload, onChunk) {
+  function wasmSubmit(type, payload, onChunk, transfer, timeoutMs) {
     return wasmEnsure().then(function (w) {
       return new Promise(function (resolve, reject) {
         var id = 'wasmsys-' + (++callSeq) + '-' + Date.now();
         var timer = setTimeout(function () {
-          if (wasmRunActive && wasmRunActive.id === id) { wasmRunActive = null; reject(new Error('wasm run timeout')); }
-        }, 120000);
-        wasmRunActive = { id: id, onChunk: onChunk, resolve: resolve, reject: reject, timer: timer };
-        w.postMessage({
-          type: 'run', id: id, wasm: payload.wasm, args: payload.args || [], files: payload.files || {}
-        }, [payload.wasm]);
+          if (wasmRuns.has(id)) {
+            wasmRuns.delete(id);
+            reject(new Error(type + ' timeout'));
+          }
+        }, timeoutMs || 120000);
+        wasmRuns.set(id, { onChunk: onChunk, resolve: resolve, reject: reject, timer: timer });
+        var msg = Object.assign({ type: type, id: id }, payload || {});
+        try { w.postMessage(msg, transfer || []); }
+        catch (e) { wasmRuns.delete(id); clearTimeout(timer); reject(e); }
       });
     });
+  }
+
+  function wasmRun(payload, onChunk) {
+    return wasmSubmit('run', {
+      wasm: payload.wasm, args: payload.args || [], files: payload.files || {}
+    }, onChunk, payload.wasm ? [payload.wasm] : [], 120000);
+  }
+
+  // 直接运行 .mbt 源码：浏览器内编译成 JS 再执行，无需外部 moonc。
+  function moonbitSourceRun(payload, onChunk) {
+    return wasmSubmit('sourceRun', {
+      files: (payload && payload.files) || [],
+      entry: payload && payload.entry
+    }, onChunk, [], 180000);
   }
 
   function pyEnsure() {
@@ -226,6 +245,9 @@
         }
         if (type === 'moonbitRun') {
           return wasmRun(payload || {}, onChunk || function () {});
+        }
+        if (type === 'moonbitSourceRun') {
+          return moonbitSourceRun(payload || {}, onChunk || function () {});
         }
         return new Promise(function (resolve, reject) {
           var cid = 'call-' + (++callSeq) + '-' + Date.now();

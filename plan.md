@@ -206,7 +206,9 @@ MoonBit 比 Rust/Go 更适合浏览器，两条路都成立：
 ## 接入完成状态（2026-12-16）
 - [x] **Python / Pyodide 已接入**：`app/pyodide/`（pyodide@314.0.8）+ `extensions/ftc-python` + `python-worker.js`；命令 python/-c/script.py/pip；回归 `verify-python.cjs` 6/6。
 - [x] **MoonBit / WASI 已接入**：`app/moonbit/`（browser_wasi_shim@0.4.2）+ `extensions/ftc-moonbit` + `moonbit-worker.js`；命令 moon-run（任意 wasip1 wasm）/moon-build 提示；回归 `verify-moonbit.cjs` 4/4。
-- [x] 插件 PoC `verify-extension-terminal-poc.cjs` 5/5；全套现有回归保持 PASS；`SW_SALT` v89。
+- [x] **MoonBit 源码直接运行（路径 C，2026-12-16）**：`app/moonbit/moonpad-compiler.js`（`@moonbit/moonpad-monaco@0.2.0` 打包，19MB，含 moonc JS 后端 + core 标准库）由 `scripts/build-moonbit-compiler.mjs` 生成；`moon <file.mbt>` / `moon-run <file.mbt>` 在浏览器内编译执行，不需要本机 moonc 或预编译 wasm。终端无参数时自动找 `main.mbt`（否则第一个 .mbt），多文件按序合并；`moon-run <file.wasm>` 保留 WASI 路径。运行按钮识别工作区 `main.mbt`/`src/main.mbt`，单文件编辑器 `.mbt` 也走直接运行；`verify-moonbit.cjs` 扩到 8/8。
+- [x] 插件 PoC `verify-extension-terminal-poc.cjs` 5/5；全套现有回归保持 PASS；`SW_SALT` v90。
+- [x] 缓存失效脚本同时注入入口页 / 插件管理页 / workbench：等 SW update + claim 后再 reload，修掉冷启动下离线缺主 bundle 和用户扩展虚拟路径 404。
 
 ## 桥接协议（已定型，供两个语言扩展复用）
 请求 `{ __ftc:'__ftc_ext_term__', id, type, ... }` → 响应 `{ __ftc, id, ok, value }`。

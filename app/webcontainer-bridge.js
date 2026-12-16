@@ -163,7 +163,7 @@
     var detail = desc ? (desc.textContent || '').trim() : '';
     var fileNames = [name, resource, detail];
     var runnable = !!tab && fileNames.some(function (s) {
-      return /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx)$/i.test(s) || /^Untitled-\d+$/.test(s);
+      return /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|mbt)$/i.test(s) || /^Untitled-\d+$/.test(s);
     });
 
     // 非 JS/TS 文件、没有Editor actions、或者切到别的编辑器组时，清掉旧按钮。
@@ -245,6 +245,8 @@
   }
 
   function inferExt(name, code) {
+    var mb = /\.mbt$/i.exec(name || '');
+    if (mb) return 'mbt';
     var m = /\.([cm]?[jt]sx?)$/.exec(name || '');
     if (m) return m[1];
     if (/\b(interface|enum)\s+\w+|:\s*(number|string|boolean|unknown)\b/.test(code)) return 'ts';
@@ -498,6 +500,20 @@
         await installDepsIfNeeded(wcInst, info.tree);
         log('$ ' + plan.label + '\n');
         var wexit = 0;
+        if (plan.kind === 'moonbit') {
+          // 浏览器内编译执行，WebContainer 里没有 moon 可执行文件。
+          var mt = termApi();
+          if (!mt || typeof mt.runAndCapture !== 'function') {
+            log('✗ 终端桥未就绪，无法运行 MoonBit。\n');
+            window.__ftcWcLastError = 'terminal bridge unavailable';
+            return;
+          }
+          var mout = await mt.runAndCapture(plan.label);
+          log(mout);
+          window.__ftcWcLastExit = 0;
+          window.__ftcWcLastOutput = lastOutput;
+          return;
+        }
         if (plan.kind === 'server') {
           // 开发服务器是长驻进程，不等 exit。进程保持运行，server-ready
           // 事件会把可点击 URL 写进终端。
@@ -545,6 +561,22 @@
       if (!code || !code.trim()) { log('当前编辑器没有代码，也没有打开的工作区文件夹。\n', true); return; }
       var name = activeFileName();
       var ext = inferExt(name, code);
+      if (ext === 'mbt') {
+        var mbtName = /\.mbt$/i.test(name || '') ? name.replace(/^.*\//, '') : 'main.mbt';
+        log('$ ' + name + '  →  ' + mbtName + '   [MoonBit 浏览器内编译]\n');
+        var mbtInst = await boot();
+        await mbtInst.mount({ [mbtName]: { file: { contents: code } } });
+        var mbtTerm = termApi();
+        if (!mbtTerm || typeof mbtTerm.runAndCapture !== 'function') {
+          log('✗ 终端桥未就绪，无法运行 MoonBit。\n');
+          window.__ftcWcLastError = 'terminal bridge unavailable';
+          return;
+        }
+        log(await mbtTerm.runAndCapture('moon-run ' + mbtName));
+        window.__ftcWcLastExit = 0;
+        window.__ftcWcLastOutput = lastOutput;
+        return;
+      }
       var isEsm = /\bimport\s+[^;]*\bfrom\b|\bexport\s+(default|const|function|class)\b/.test(code);
       var file = 'index.' + ext;
       var pkg = {

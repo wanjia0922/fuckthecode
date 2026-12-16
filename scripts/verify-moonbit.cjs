@@ -1,5 +1,8 @@
-/* 回归：MoonBit / WASI wasm 在浏览器内经 WASI shim 真实运行。
- * 用 wasip1 编译的 hello wasm 作为「外部预编译产物」样例，验证：
+/* 回归：MoonBit 在浏览器内直接运行 .mbt 源码 + 外部预编译 wasm。
+ * 验证：
+ *  - bridge.call('moonbitSourceRun') 浏览器内编译并执行 .mbt，回传 stdout
+ *  - 终端 moon-run <file.mbt> / moon <file.mbt> 端到端链路
+ *  - 工作区入口识别 .mbt（运行按钮可直接跑）
  *  - bridge.call('moonbitRun') 能执行 wasi wasm 并回传 stdout
  *  - 终端 moon-run <file.wasm> 端到端链路
  *  - MoonBit 扩展激活
@@ -13,6 +16,7 @@ const ORIGIN = process.env.FTC_ORIGIN || 'http://127.0.0.1:30080';
 const html = readFileSync(join(__dirname, '..', 'web', 'vscode', 'index.html'), 'utf8');
 const token = (html.match(/TOKEN\s*=\s*'([^']+)'/) || [])[1] || '';
 const wasmBytes = readFileSync(join(__dirname, 'fixtures', 'wasi-hello.wasm'));
+const SOURCE = 'fn main {\n  println("MOONBIT_SOURCE_OK 42")\n}\n';
 
 (async () => {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
@@ -29,12 +33,58 @@ const wasmBytes = readFileSync(join(__dirname, 'fixtures', 'wasi-hello.wasm'));
   const withTimeout = (pr, ms, tag) => Promise.race([
     pr, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout:' + tag)), ms))
   ]);
+  const shellCapture = (cmd) => withTimeout(page.evaluate(async (command) => {
+    const t = window.FTCTerminal;
+    const prev = window.__ftcCapture; const buf = [];
+    window.__ftcCapture = buf;
+    try { await t.shell(command); }
+    finally {
+      if (prev === undefined) { try { delete window.__ftcCapture; } catch (e) { window.__ftcCapture = undefined; } }
+      else window.__ftcCapture = prev;
+    }
+    return buf.join('');
+  }, cmd), 180000, 'shell:' + cmd).catch(e => 'ERROR:' + e.message);
 
   try {
     await page.goto(ORIGIN + '/vscode/index.html', { waitUntil: 'domcontentloaded', timeout: 60000 });
     await page.waitForFunction(() => !!document.querySelector('.monaco-workbench'), null, { timeout: 90000 });
     await page.evaluate(() => window.FTCTerminal.open());
     await page.waitForFunction(() => window.FTCTerminal.ready, null, { timeout: 180000 });
+
+    // 直接运行 .mbt 源码：浏览器内编译 + 执行，不依赖 moonc / wasm
+    const srcDirect = await withTimeout(page.evaluate(async ({ code }) => {
+      const br = window.__FTCExtensionTerminalBridge;
+      const chunks = [];
+      try {
+        await br.call('moonbitSourceRun', {
+          files: [{ name: 'main.mbt', content: code }], entry: 'main.mbt'
+        }, t => chunks.push(t));
+        return chunks.join('');
+      } catch (e) { return 'ERROR:' + ((e && e.message) || e); }
+    }, { code: SOURCE }), 180000, 'direct-source');
+    check('bridge 浏览器内编译执行 .mbt',
+      /MOONBIT_SOURCE_OK\s*42/.test(srcDirect) && !/ERROR/.test(srcDirect),
+      JSON.stringify(String(srcDirect).slice(0, 200)));
+
+    // 端到端：把源码写进容器，终端直接运行
+    await page.evaluate(({ code }) =>
+      window.FTCTerminal.ensureRuntime().then(inst => inst.fs.writeFile('/main.mbt', code)),
+    { code: SOURCE });
+    const srcShell = await shellCapture('moon-run main.mbt');
+    check('终端 moon-run main.mbt 直接运行源码',
+      /MOONBIT_SOURCE_OK\s*42/.test(srcShell), JSON.stringify(String(srcShell).slice(0, 200)));
+    const srcAlias = await shellCapture('moon main.mbt');
+    check('终端 moon <file.mbt> 别名',
+      /MOONBIT_SOURCE_OK\s*42/.test(srcAlias), JSON.stringify(String(srcAlias).slice(0, 200)));
+
+    const plan = await page.evaluate(({ code }) => {
+      const tree = { 'main.mbt': { file: { contents: code } } };
+      return window.FTCWorkspaceSync && window.FTCWorkspaceSync.detectRun
+        ? window.FTCWorkspaceSync.detectRun(tree) : null;
+    }, { code: SOURCE });
+    check('工作区 .mbt 入口可直接运行',
+      !!(plan && plan.kind === 'moonbit' && /main\.mbt/.test(plan.label)),
+      JSON.stringify(plan));
 
     // 直接经桥接跑 wasi wasm（ArrayBuffer 通过 page.evaluate 传参）
     const direct = await withTimeout(page.evaluate(async ({ b64 }) => {

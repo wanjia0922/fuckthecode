@@ -4,6 +4,7 @@ import { WASI, File, OpenFile, ConsoleStdout, PreopenDirectory } from './wasi-sh
 
 const encoder = new TextEncoder();
 let currentId = null;
+let compilerPromise = null;
 function post(m) { self.postMessage(m); }
 function emit(kind, text) {
   if (text == null) return;
@@ -45,12 +46,45 @@ async function runWasm(wasmBytes, args, files) {
   }
 }
 
+// 浏览器内 MoonBit 编译器：官方 moonpad 打包出的单文件 IIFE，首次运行时才加载。
+// 编译 .mbt → JS 并直接执行，println 输出经 chunk 回传终端。
+async function runSource(files, entry) {
+  if (!compilerPromise) {
+    compilerPromise = import('./moonpad-compiler.js').then(() => {
+      if (!self.MoonCompiler || typeof self.MoonCompiler.run !== 'function') {
+        throw new Error('MoonBit 编译器资产未加载');
+      }
+      return self.MoonCompiler;
+    }).catch(err => { compilerPromise = null; throw err; });
+  }
+  const compiler = await compilerPromise;
+  const list = Array.isArray(files) ? files.filter(f => f && f.content != null) : [];
+  if (!list.length) throw new Error('没有可运行的 .mbt 源文件');
+  // 单文件就是入口本身；多文件时按传入顺序拼成一个包，入口放最后。
+  const ordered = entry ? list.slice().sort((a, b) => (a.name === entry ? 1 : 0) - (b.name === entry ? 1 : 0)) : list;
+  const code = ordered.map(f => '// file: ' + f.name + '\n' + String(f.content)).join('\n\n');
+  const result = await compiler.run(code, entry || (ordered[0] && ordered[0].name) || 'main.mbt');
+  const diagnostics = (result && result.diagnostics) || [];
+  if (diagnostics.length) {
+    emit('stderr', diagnostics.map(d => d.message || d.raw || String(d)).join('\n') + '\n');
+  }
+  if (!result || result.kind !== 'success') {
+    throw new Error((result && result.message) || 'MoonBit 编译失败');
+  }
+  if (result.output) emit('stdout', String(result.output).replace(/\n$/, '') + '\n');
+}
+
 self.onmessage = async (e) => {
   const m = e.data || {};
   try {
     if (m.type === 'run') {
       currentId = m.id;
       await runWasm(m.wasm, m.args, m.files);
+      post({ type: 'done', id: m.id, ok: true });
+      currentId = null;
+    } else if (m.type === 'sourceRun') {
+      currentId = m.id;
+      await runSource(m.files, m.entry);
       post({ type: 'done', id: m.id, ok: true });
       currentId = null;
     }

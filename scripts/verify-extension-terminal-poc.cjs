@@ -58,7 +58,7 @@ const cacheToken = (html.match(/TOKEN\s*=\s*'([^']+)'/) || [])[1] || '';
     await page.waitForFunction(() => {
       const rs = window.__FTCExtensionReports || [];
       return rs.some(r => r.value && r.value.cmd === 'run');
-    }, null, { timeout: 30000 }).catch(() => {});
+    }, null, { timeout: 90000 }).catch(() => {});
     const rs = await reports();
     check('PoC 扩展在 web extension host 激活',
       rs.some(r => r.value === 'activated'), JSON.stringify(rs.slice(0, 3)));

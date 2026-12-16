@@ -720,7 +720,7 @@
     'basename', 'dirname', 'seq', 'date', 'whoami', 'uname', 'history', 'env',
     'watch', 'unwatch', 'pwd', 'ps', 'npm', 'node', 'npx',
     'ftc-sync', 'ftc-deps-save', 'ftc-deps-restore', 'ftc-deps-status',
-    'ftc-preview', 'python', 'python3', 'pip', 'pip3', 'moon-run', 'moon-build', 'clear', 'help'];
+    'ftc-preview', 'python', 'python3', 'pip', 'pip3', 'moon', 'moon-run', 'moon-build', 'clear', 'help'];
   // 所有路径都从这里解析：绝对路径以 / 开头；其它相对当前 cwd。
   function resolvePath(value) {
     var p = String(value == null || value === '' ? '.' : value).trim();
@@ -1387,8 +1387,9 @@
       writeln('  ftc-preview           打开/刷新本地同源预览（绕开跨域预览 SW）');
       writeln('  python [file|-c code] 运行 Python（Pyodide，浏览器内）');
       writeln('  pip install <pkg>     安装 wasm 兼容的 Python 包');
-      writeln('  moon-run <file.wasm>  运行 MoonBit/WASI wasm（浏览器内）');
-      writeln('  moon-build            查看如何编译 MoonBit 为 wasm');
+      writeln('  moon <file.mbt>       直接编译并运行 MoonBit 源码（浏览器内）');
+      writeln('  moon-run <file.mbt>   同上；也支持已编译的 .wasm');
+      writeln('  moon-build            查看 MoonBit 编译/运行说明');
       writeln('  clear                 清屏');
       writeln('  Ctrl+L                清屏');
       writeln('  Ctrl+C / 右键         复制选中文本（无选区则中断）');
@@ -1502,40 +1503,76 @@
       // Python / MoonBit 走扩展桥：把命令与当前 cwd 下的源码文件交给对应
       // Web 扩展（Pyodide / WASI），输出经 onChunk 流式写回同一个终端。
       if (cmd === 'python' || cmd === 'python3' || cmd === 'pip' || cmd === 'pip3' ||
-          cmd === 'moon-run' || cmd === 'moon-build') {
+          cmd === 'moon' || cmd === 'moon-run' || cmd === 'moon-build') {
         var bridge = window.__FTCExtensionTerminalBridge;
         if (!bridge || typeof bridge.call !== 'function') {
           writeln('\x1b[31m' + cmd + '：语言扩展桥未加载\x1b[0m'); prompt(); return;
         }
         var lang = (cmd === 'python' || cmd === 'python3' || cmd === 'pip' || cmd === 'pip3') ? 'python' : 'moonbit';
-        // moon-build 没有浏览器内编译器，给出外部编译提示即可。
         if (cmd === 'moon-build') {
-          writeln('浏览器内没有 moonc。请在本机先编译，再把 .wasm 放进工作区：');
-          writeln('  moon build --target wasm --release');
-          writeln('然后用 \x1b[1;33mmoon-run <file.wasm>\x1b[0m 运行。');
+          writeln('MoonBit 源码不需要预先编译。直接运行：');
+          writeln('  \x1b[1;33mmoon main.mbt\x1b[0m  或  \x1b[1;33mmoon-run main.mbt\x1b[0m');
+          writeln('也可以在本机编译 wasm 后用 \x1b[1;33mmoon-run file.wasm\x1b[0m 运行。');
           prompt(); return;
         }
-        var files = await collectSourceFiles(inst, cwd, lang);
-        var payload = { line: line, files: files, cwd: cwd };
-        // moon-run <file.wasm>：从容器读 wasm 字节传给 WASI shim。
-        if (lang === 'moonbit') {
-          var wasmPath = args[0];
-          if (!wasmPath) { writeln('\x1b[31mmoon-run 需要 .wasm 文件路径\x1b[0m'); prompt(); return; }
-          var wpath = fsPath(wasmPath);
-          try {
-            var wasmBytes = await inst.fs.readFile(wpath);
-            if (typeof wasmBytes === 'string') wasmBytes = new TextEncoder().encode(wasmBytes);
-            payload.wasm = wasmBytes.buffer && wasmBytes.buffer instanceof ArrayBuffer
-              ? wasmBytes.buffer.slice(wasmBytes.byteOffset, wasmBytes.byteOffset + wasmBytes.byteLength)
-              : wasmBytes;
-            payload.args = args.slice(1);
-          } catch (we) {
-            writeln('\x1b[31m读取 wasm 失败：' + ((we && we.message) || we) + '\x1b[0m'); prompt(); return;
+        var payload;
+        var callType = lang + 'Run';
+        if (lang === 'python') {
+          payload = { line: line, files: await collectSourceFiles(inst, cwd, lang), cwd: cwd };
+        } else {
+          var moonArgs = args.slice();
+          if (moonArgs[0] === 'run') moonArgs.shift();
+          var target = moonArgs[0];
+          // 走 wasm：外部预编译的 wasip1 产物，仍走 WASI shim。
+          if (target && /\.wasm$/i.test(target)) {
+            var wpath = fsPath(target);
+            try {
+              var wasmBytes = await inst.fs.readFile(wpath);
+              if (typeof wasmBytes === 'string') wasmBytes = new TextEncoder().encode(wasmBytes);
+              payload = {
+                wasm: wasmBytes.buffer && wasmBytes.buffer instanceof ArrayBuffer
+                  ? wasmBytes.buffer.slice(wasmBytes.byteOffset, wasmBytes.byteOffset + wasmBytes.byteLength)
+                  : wasmBytes,
+                args: moonArgs.slice(1), files: {}, cwd: cwd
+              };
+            } catch (we) {
+              writeln('\x1b[31m读取 wasm 失败：' + ((we && we.message) || we) + '\x1b[0m'); prompt(); return;
+            }
+          } else {
+            // 直接运行 .mbt：浏览器内编译 + 执行，不需要 moonc / wasm。
+            var sources = [];
+            var entryName = '';
+            if (target) {
+              entryName = target.replace(/^.*\//, '');
+              try {
+                sources.push({ name: entryName, content: String(await inst.fs.readFile(fsPath(target), 'utf8')) });
+              } catch (se) {
+                writeln('\x1b[31m读取源码失败：' + ((se && se.message) || se) + '\x1b[0m'); prompt(); return;
+              }
+            } else {
+              var dirEntries = [];
+              try {
+                dirEntries = await inst.fs.readdir(fsPath('.'), { encoding: 'utf8', withFileTypes: true });
+              } catch (de) {}
+              var names = dirEntries.map(function (e) { return typeof e === 'string' ? e : e.name; })
+                .filter(function (n) { return /\.mbt$/i.test(n); }).sort();
+              if (!names.length) {
+                writeln('\x1b[31m当前目录没有 .mbt 文件。用法：moon <file.mbt>\x1b[0m'); prompt(); return;
+              }
+              entryName = names.indexOf('main.mbt') >= 0 ? 'main.mbt' : names[0];
+              for (var ni = 0; ni < names.length && ni < 50; ni++) {
+                try {
+                  sources.push({ name: names[ni], content: String(await inst.fs.readFile(fsPath(names[ni]), 'utf8')) });
+                } catch (re) {}
+              }
+            }
+            payload = { files: sources, entry: entryName, cwd: cwd };
+            callType = 'moonbitSourceRun';
           }
         }
         var startedAt = Date.now();
         try {
-          var extResult = await bridge.call(lang + 'Run', payload, function (chunk) { write(chunk); }, 180000);
+          var extResult = await bridge.call(callType, payload, function (chunk) { write(chunk); }, 180000);
           if (extResult && extResult.error) writeln('\x1b[31m' + extResult.error + '\x1b[0m');
         } catch (ce) {
           writeln('\x1b[31m' + cmd + ' 执行失败：' + ((ce && ce.message) || ce) + '\x1b[0m');
@@ -2112,10 +2149,19 @@
       write: writeln,
       // 程序输出分块写入，不强行补换行（避免把程序的多行输出拆行）。
       stream: write,
-      shell: execute,
+      // 让出一次事件循环再进 boot：扩展 Worker / page.evaluate 直接调用时，
+      // 同步 await WebContainer 握手会饿死 iframe 消息循环，首条命令永久挂起。
+      shell: async function (cmd) {
+        await wait(0);
+        return execute(String(cmd == null ? '' : cmd));
+      },
       // 供扩展/插件复用：运行一条命令并把输出完整返回（不丢给屏幕）。
       // 复用已有 __ftcCapture 钩子，执行期间临时接管输出，结束还原。
       runAndCapture: async function (cmd) {
+        await wait(0);
+        // 首次 WebContainer.boot() 可能要几十秒；先就绪再接管输出，
+        // 避免 boot 期间的日志混进 capture 或被扩展 15s 超时误判。
+        await boot();
         var prev = window.__ftcCapture;
         var buf = [];
         window.__ftcCapture = buf;

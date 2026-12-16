@@ -10,7 +10,7 @@ function report(v) {
 function activate(context) {
   context.subscriptions.push(vscode.commands.registerCommand("ftc.moonbit.help", async () => {
     await vscode.window.showInformationMessage(
-      "FTC MoonBit：本机 moon build --target wasm --release 编译，然后终端 moon-run file.wasm 运行。"
+      "FTC MoonBit：终端直接运行 moon main.mbt / moon-run main.mbt，浏览器内编译执行；也可 moon-run file.wasm 运行预编译产物。"
     );
   }));
   report("moonbit-extension-activated");

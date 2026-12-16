@@ -497,7 +497,7 @@ const shellFiles = walk(WEB, WEB).filter(f => !f.startsWith('vscode/'));
 const extFiles = existsSync(join(WEB, 'extensions')) ? walk(join(WEB, 'extensions'), WEB) : [];
 const vscodeFiles = walk(VSCODE, WEB);
 // 盐值变更会强制生成新缓存版本，用于 SW 逻辑升级后让浏览器更新
-const SW_SALT = 'v89-python-moonbit-runtime';
+const SW_SALT = 'v90-moonbit-source-run';
 // 产物清单也参与版本：VS Code 产物更新（含长文件名修复）后必须让浏览器换缓存，
 // 否则离线用户会一直用旧缓存里文件名被截断的资源。
 const version = createHash('sha256')
@@ -938,9 +938,24 @@ const cacheBustTag = `<!-- FTC_CACHE_BUST_BEGIN -->
       return k.indexOf('ftc-user-ext') !== 0 && k.indexOf('ftc-wc-runtime') !== 0;
     }).map(function (k) { return caches.delete(k); }));
   }).catch(function () {}));
-  if ('serviceWorker' in navigator) jobs.push(navigator.serviceWorker.getRegistrations()
-    .then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister(); })); })
-    .catch(function () {}));
+  // 不能 unregister 后立刻 reload：重载后的页面可能在 SW claim 之前就发请求，
+  // /__ftc_ext__/ 虚拟路径和在线市场代理都会绕过 SW 直接打服务器。
+  // 改为原地 update()，等新 SW 接管（或 10s 兜底）再重载。
+  if ('serviceWorker' in navigator) jobs.push((async function () {
+    var regs = await navigator.serviceWorker.getRegistrations().catch(function () { return []; });
+    if (!regs.length) {
+      await navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function () {});
+    } else {
+      await Promise.all(regs.map(function (r) { return r.update().catch(function () {}); }));
+    }
+    if (navigator.serviceWorker.controller) return;
+    await new Promise(function (resolve) {
+      var done = false;
+      function finish() { if (!done) { done = true; resolve(); } }
+      navigator.serviceWorker.addEventListener('controllerchange', finish, { once: true });
+      setTimeout(finish, 10000);
+    });
+  })().catch(function () {}));
   Promise.all(jobs).then(function () {
     try { localStorage.setItem(KEY, TOKEN); } catch (e) {}
     location.reload();
@@ -949,10 +964,15 @@ const cacheBustTag = `<!-- FTC_CACHE_BUST_BEGIN -->
 </script>
 <!-- FTC_CACHE_BUST_END -->
 `;
-let wbHtml = readFileSync(wbPath, 'utf8');
-wbHtml = wbHtml.replace(/<!-- FTC_CACHE_BUST_BEGIN -->[\s\S]*?<!-- FTC_CACHE_BUST_END -->\s*/g, '');
-wbHtml = wbHtml.replace('</head>', cacheBustTag + '</head>');
-writeFileSync(wbPath, wbHtml, 'utf8');
+// 两个入口都要带缓存失效脚本。以前只有 workbench 页有：从 / 首次进入时
+// localStorage 还没有 token，点「离线」跳到 /vscode/index.html 才失效缓存并
+// 注销 SW，重载后 workbench 资源在 SW 接管前就加载完，断网时缺主 bundle。
+for (const htmlPath of [join(WEB, 'index.html'), join(WEB, 'extensions.html'), wbPath]) {
+  let pageHtml = readFileSync(htmlPath, 'utf8');
+  pageHtml = pageHtml.replace(/<!-- FTC_CACHE_BUST_BEGIN -->[\s\S]*?<!-- FTC_CACHE_BUST_END -->\s*/g, '');
+  pageHtml = pageHtml.replace('</head>', cacheBustTag + '</head>');
+  writeFileSync(htmlPath, pageHtml, 'utf8');
+}
 
 // 6. Cloudflare Workers Static Assets 单文件上限 25 MiB。
 // 新版 VS Code 有两个 main bundle 略超（25.1 MiB），预压缩成 .gz 后

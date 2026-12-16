@@ -20,7 +20,7 @@
   var SKIP_DIRS = /^(node_modules|\.git|dist|build|out|\.vscode|\.cache|coverage|tmp|temp)$/i;
   var MAX_FILES = 400;
   var MAX_SIZE = 2 * 1024 * 1024; // 单文件 2MB 上限
-  var TEXT_EXT = /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|vue|svelte|json|md|txt|html|htm|css|scss|sass|less|styl|yml|yaml|xml|svg|sh|env|gitignore|npmrc|editorconfig|lock|cfg|conf|toml)$/i;
+  var TEXT_EXT = /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|mbt|vue|svelte|json|md|txt|html|htm|css|scss|sass|less|styl|yml|yaml|xml|svg|sh|env|gitignore|npmrc|editorconfig|lock|cfg|conf|toml)$/i;
   var treeCache = null;
   var lastSync = 0;
 
@@ -292,7 +292,8 @@
     var candidates = ['index.ts', 'index.mts', 'index.js', 'index.mjs', 'index.cjs',
       'main.ts', 'main.js', 'app.ts', 'app.js',
       'src/index.ts', 'src/index.js', 'src/index.tsx', 'src/index.jsx',
-      'src/main.ts', 'src/main.js', 'src/main.tsx', 'src/main.jsx', 'src/main.mjs'];
+      'src/main.ts', 'src/main.js', 'src/main.tsx', 'src/main.jsx', 'src/main.mjs',
+      'main.mbt', 'src/main.mbt', 'index.mbt', 'src/index.mbt'];
     for (var i = 0; i < candidates.length; i++) {
       var parts = candidates[i].split('/');
       var node = tree;
@@ -326,6 +327,27 @@
     if (startCmd && serverRe.test(startCmd)) {
       return { kind: 'server', command: 'npm', args: ['run', 'start'], label: 'npm start' };
     }
+    // MoonBit 不需要预编译或 package.json：直接用浏览器内编译器跑 .mbt。
+    var mbtCandidates = ['main.mbt', 'src/main.mbt', 'index.mbt', 'src/index.mbt'];
+    var mbtEntry = null;
+    for (var mi = 0; mi < mbtCandidates.length && !mbtEntry; mi++) {
+      var mp = mbtCandidates[mi].split('/');
+      var mn = tree;
+      for (var mj = 0; mj < mp.length; mj++) {
+        mn = mn && mn[mp[mj]];
+        if (mn && mn.directory) mn = mn.directory;
+      }
+      if (mn && mn.file) mbtEntry = mbtCandidates[mi];
+    }
+    if (!mbtEntry) {
+      for (var key in tree) {
+        if (/\.mbt$/i.test(key) && tree[key] && tree[key].file) { mbtEntry = key; break; }
+      }
+    }
+    if (mbtEntry) {
+      return { kind: 'moonbit', command: 'moon-run', args: [mbtEntry], label: 'moon-run ' + mbtEntry, entry: mbtEntry };
+    }
+
     // dev/start 里只有 node/tsx 且指向脚本 → 一次性程序，用 node 入口跑，
     // 不要走 npm run（多一层 npm 反而可能在没装依赖时失败）。
     var entry = detectEntry(tree);
