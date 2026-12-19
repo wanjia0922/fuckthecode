@@ -978,24 +978,57 @@ for (const htmlPath of [join(WEB, 'index.html'), join(WEB, 'extensions.html'), w
 // 新版 VS Code 有两个 main bundle 略超（25.1 MiB），预压缩成 .gz 后
 // 由 Worker 按映射表拦截原路径、解压返回。浏览器 / SW 看到的响应不变。
 const ASSET_LIMIT = 25 * 1024 * 1024;
+const PART_LIMIT = 24 * 1024 * 1024;
 const oversized = [];
 const ignored = [];
 for (const f of walk(WEB, WEB)) {
+  // 用 .ftc.gz 专用后缀：原始资产本身可能是 .tar.gz / .wasm.gz，
+  // 不能按 .gz 后缀跳过，否则会漏掉 sysroot.tar.gz 这类已压缩资源。
+  if (f.includes('.ftc.gz') || f.endsWith('.ftc-original')) continue;
   const abs = join(WEB, f);
   let size;
   try { size = statSync(abs).size; } catch (e) { continue; }
   if (size <= ASSET_LIMIT) continue;
-  const gz = abs + '.gz';
-  writeFileSync(gz, gzipSync(readFileSync(abs), { level: 9 }));
+  const gzPath = abs + '.ftc.gz';
+  const compressed = gzipSync(readFileSync(abs), { level: 9 });
+  writeFileSync(gzPath, compressed);
   const webPath = f.split('\\').join('/');
-  oversized.push('/' + webPath);
+  const entry = { path: '/' + webPath };
+  // gz 仍超限时切分片：Workers Static Assets 单文件上限 25 MiB，
+  // 高压缩率差的资源（如已压缩的 tar.gz）只能靠分片绕过。
+  if (compressed.length > ASSET_LIMIT) {
+    const parts = Math.ceil(compressed.length / PART_LIMIT);
+    for (let i = 0; i < parts; i++) {
+      writeFileSync(gzPath + '.part' + i, compressed.subarray(i * PART_LIMIT, (i + 1) * PART_LIMIT));
+    }
+    entry.parts = parts;
+    rmSync(gzPath, { force: true });
+    console.log(`[build] 超限资源分片: ${f} (${(size / 1024 / 1024).toFixed(1)} MB -> ${parts} 片 × ≤24 MB)`);
+  } else {
+    console.log(`[build] 超限资源预压缩: ${f} (${(size / 1024 / 1024).toFixed(1)} MB -> ${(compressed.length / 1024 / 1024).toFixed(1)} MB)`);
+  }
+  oversized.push(entry);
   ignored.push(webPath);
-  console.log(`[build] 超限资源预压缩: ${f} (${(size / 1024 / 1024).toFixed(1)} MB -> ${(statSync(gz).size / 1024 / 1024).toFixed(1)} MB)`);
 }
 writeFileSync(join(WEB, 'oversized-assets.json'), JSON.stringify(oversized), 'utf8');
 // 原文件保留在本地 web/（本地服务 / SW 预缓存照常用），但 Wrangler 不上传，
-// 否则单文件超 25 MiB 会直接报错。Worker 从 .gz 解压返回。
-writeFileSync(join(WEB, '.assetsignore'), ignored.join('\n') + '\n', 'utf8');
+// 否则单文件超 25 MiB 会直接报错。Worker 从 .gz / .gz.partN 拼接解压返回。
+//
+// 各 patch 步骤的 .ftc-original 备份同样不能上传：其中一个 workbench main
+// 备份有 25.6 MiB，会直接触发 "Asset too large" 让 wrangler deploy 失败。
+// walk() 默认过滤 .ftc-original，这里单独用 readdirSync 递归收集。
+function walkAll(dir, base = dir, out = []) {
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) walkAll(p, base, out);
+    else out.push(relative(base, p).replace(/\\/g, '/'));
+  }
+  return out;
+}
+for (const f of walkAll(WEB, WEB)) {
+  if (f.endsWith('.ftc-original')) ignored.push(f);
+}
+writeFileSync(join(WEB, '.assetsignore'), Array.from(new Set(ignored)).join('\n') + '\n', 'utf8');
 
 // 7. 统计
 const totalSize = vscodeFiles.reduce((sum, f) => {

@@ -1,21 +1,55 @@
 import { handleWcRequest, isWcPath } from './wc-proxy.js';
 import oversizedAssets from './web/oversized-assets.json';
 
-// 超过 Workers Static Assets 25 MiB 上限的文件在构建时预压缩为 .gz，
-// 这里拦截原路径、从 assets 读 .gz 并解压返回。对浏览器和 SW 透明。
-const OVERSIZED = new Set(oversizedAssets);
+// 超过 Workers Static Assets 25 MiB 上限的文件在构建时预压缩为 .ftc.gz；
+// 压缩后仍超限的再切成 .ftc.gz.partN。这里拦截原路径、拼接并解压返回，
+// 对浏览器和 SW 透明。映射表兼容旧的字符串条目与新的 { path, parts }。
+const OVERSIZED = new Map();
+for (const item of oversizedAssets) {
+  if (typeof item === 'string') OVERSIZED.set(item, 0);
+  else if (item && item.path) OVERSIZED.set(item.path, item.parts || 0);
+}
 
-async function serveOversized(request, env, pathname) {
-  const gzUrl = new URL(request.url);
-  gzUrl.pathname = pathname + '.gz';
-  const gzRes = await env.ASSETS.fetch(new Request(gzUrl, request));
-  if (!gzRes.ok) return gzRes;
-  const headers = new Headers(gzRes.headers);
-  headers.delete('content-encoding');
-  headers.delete('content-length');
+async function serveOversized(request, env, pathname, parts) {
+  const headers = new Headers();
   headers.set('Content-Type', guessType(pathname));
-  const stream = gzRes.body.pipeThrough(new DecompressionStream('gzip'));
-  return new Response(stream, { status: gzRes.status, headers });
+
+  if (!parts) {
+    const gzUrl = new URL(request.url);
+    gzUrl.pathname = pathname + '.ftc.gz';
+    const gzRes = await env.ASSETS.fetch(new Request(gzUrl, request));
+    if (!gzRes.ok) return gzRes;
+    for (const h of ['content-type', 'etag', 'last-modified']) {
+      const v = gzRes.headers.get(h);
+      if (v) headers.set(h, v);
+    }
+    headers.delete('content-encoding');
+    headers.delete('content-length');
+    return new Response(
+      gzRes.body.pipeThrough(new DecompressionStream('gzip')),
+      { status: gzRes.status, headers }
+    );
+  }
+
+  // 分片：并发拉取后按序拼接成一个 gzip 流，再解压。
+  const chunks = await Promise.all(
+    Array.from({ length: parts }, async (_, i) => {
+      const partUrl = new URL(request.url);
+      partUrl.pathname = pathname + '.ftc.gz.part' + i;
+      const r = await env.ASSETS.fetch(new Request(partUrl, request));
+      if (!r.ok) throw new Error('oversized part ' + i + ' missing: ' + r.status);
+      return r.arrayBuffer();
+    })
+  );
+  const total = chunks.reduce((n, c) => n + c.byteLength, 0);
+  const merged = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    merged.set(new Uint8Array(c), off);
+    off += c.byteLength;
+  }
+  const stream = new Blob([merged]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Response(stream, { status: 200, headers });
 }
 
 function guessType(p) {
@@ -33,7 +67,7 @@ export default {
     }
     if (OVERSIZED.has(url.pathname)) {
       try {
-        return await serveOversized(request, env, url.pathname);
+        return await serveOversized(request, env, url.pathname, OVERSIZED.get(url.pathname));
       } catch (e) {
         return new Response('Decompress error: ' + (e && e.message || e), { status: 500 });
       }
