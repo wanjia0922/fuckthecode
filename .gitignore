@@ -13,4 +13,8 @@ Thumbs.db
 # extensions/hello-world/dist/web/ 里的示例扩展源码一起排掉。
 /web/
 /dist/
-*.tar.gz
+# release 打包产物（仓库根/dist），但 Rust 工具链的 sysroot.tar.gz 是
+# 浏览器内编译 Rust 必需的源资产，位于 app/ 下，必须入库。
+/*.tar.gz
+/dist/**/*.tar.gz
+!app/**/*.tar.gz
