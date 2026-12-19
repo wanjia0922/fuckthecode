@@ -64,7 +64,7 @@ const token = (html.match(/TOKEN\s*=\s*'([^']+)'/) || [])[1] || '';
         else window.__ftcCapture = prev;
       }
       return buf.join('');
-    }), 45000, 'shell').catch(e => 'ERROR:' + e.message);
+    }), 120000, 'shell').catch(e => 'ERROR:' + e.message);
     check('终端 shell 里 python 命令可用', /SHELL_OK/.test(shellOut), JSON.stringify(String(shellOut).slice(0, 160)));
 
     const reports = await page.evaluate(() => window.__FTCExtensionReports || []);

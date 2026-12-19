@@ -12,5 +12,17 @@ self.MoonCompiler = {
       code: String(code),
       filename: filename || 'main.mbt'
     });
+  },
+  // 只取编译器诊断，不把运行输出回传终端（用于编辑器 DiagnosticCollection）。
+  async check(code, filename) {
+    const result = await moon.runSingleFile({
+      code: String(code),
+      filename: filename || 'main.mbt'
+    });
+    return {
+      kind: result && result.kind,
+      diagnostics: (result && result.diagnostics) || [],
+      message: (result && result.message) || ''
+    };
   }
 };

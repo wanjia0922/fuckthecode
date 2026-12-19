@@ -48,7 +48,7 @@ async function runWasm(wasmBytes, args, files) {
 
 // 浏览器内 MoonBit 编译器：官方 moonpad 打包出的单文件 IIFE，首次运行时才加载。
 // 编译 .mbt → JS 并直接执行，println 输出经 chunk 回传终端。
-async function runSource(files, entry) {
+function getCompiler() {
   if (!compilerPromise) {
     compilerPromise = import('./moonpad-compiler.js').then(() => {
       if (!self.MoonCompiler || typeof self.MoonCompiler.run !== 'function') {
@@ -57,7 +57,11 @@ async function runSource(files, entry) {
       return self.MoonCompiler;
     }).catch(err => { compilerPromise = null; throw err; });
   }
-  const compiler = await compilerPromise;
+  return compilerPromise;
+}
+
+async function runSource(files, entry) {
+  const compiler = await getCompiler();
   const list = Array.isArray(files) ? files.filter(f => f && f.content != null) : [];
   if (!list.length) throw new Error('没有可运行的 .mbt 源文件');
   // 单文件就是入口本身；多文件时按传入顺序拼成一个包，入口放最后。
@@ -69,6 +73,8 @@ async function runSource(files, entry) {
     emit('stderr', diagnostics.map(d => d.message || d.raw || String(d)).join('\n') + '\n');
   }
   if (!result || result.kind !== 'success') {
+    // 诊断已经按编译器的原始格式打到 stderr；有诊断时不要再重复打一遍 message。
+    if (diagnostics.length) throw new Error('__MOONBIT_DIAGNOSED__');
     throw new Error((result && result.message) || 'MoonBit 编译失败');
   }
   if (result.output) emit('stdout', String(result.output).replace(/\n$/, '') + '\n');
@@ -87,9 +93,14 @@ self.onmessage = async (e) => {
       await runSource(m.files, m.entry);
       post({ type: 'done', id: m.id, ok: true });
       currentId = null;
+    } else if (m.type === 'sourceCheck') {
+      const compiler = await getCompiler();
+      const res = await compiler.check(String(m.code || ''), m.filename || 'main.mbt');
+      post({ type: 'checkResult', id: m.id, ok: true, value: res });
     }
   } catch (err) {
-    post({ type: 'done', id: m.id, ok: false, error: String((err && err.message) || err) });
+    if (m.type === 'sourceCheck') post({ type: 'checkResult', id: m.id, ok: false, error: String((err && err.message) || err) });
+    else post({ type: 'done', id: m.id, ok: false, error: String((err && err.message) || err) });
     currentId = null;
   }
 };

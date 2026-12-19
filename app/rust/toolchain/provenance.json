@@ -1,0 +1,182 @@
+{
+  "inputs": {
+    "id": "rust-1.99.1-c1",
+    "status": "Milestone C (R1): every input of runtime discussion §8.3 finding 5. rust-compiler/scripts/clean-build.sh checks it before, during and after a build (inputs.mjs) and refuses anything unrecorded.",
+    "description": "An experimental browser compiler for Rust, based on rustc 1.99.1. Not affiliated with or endorsed by the Rust Project or the Rust Foundation.",
+    "host": "aarch64-apple-darwin",
+    "project": {
+      "note": "Git object ids at HEAD of the code-playpad checkout the build is exported from (git archive), which must have no uncommitted changes in these paths.",
+      "trees": {
+        "rust-compiler/bootstrap.toml": "094f9534be8a3b322288daa98d254f2bc5ecc314",
+        "rust-compiler/bootstrap-wasm-host.toml": "e1f5db2661e0291fbd495c182357a46c4cc61fc0",
+        "rust-compiler/browser/package.mjs": "ae8a948d82a5453ab81d5196b7e5aa87978c61be",
+        "rust-compiler/patches": "87cab11028125af45f6dd5fb71082381f3512955",
+        "rust-compiler/scripts": "4292c7642262aafafb73ee8d4512bcf2f2a5d1b3",
+        "rust-compiler/stubs": "94226c6a0bb6c25914e50bb981cf1c821b3684c1",
+        "rust-compiler/translator": "d67194ae6a0182086f5ff89da13cf73a0be132c7"
+      }
+    },
+    "rustc": {
+      "repository": "https://github.com/rust-lang/rust",
+      "tag": "1.99.1",
+      "commit": "58cf8f9c35b355199727627d07ae34a4e2846d67",
+      "version": "1.99.1",
+      "note": "Submodules: the ones bootstrap checks out (any other is refused). The patched tree is pinned by patches.gitTree.",
+      "submodules": {
+        "library/backtrace": {
+          "url": "https://github.com/rust-lang/backtrace-rs.git",
+          "commit": "d902726a1dcdc1e1c66f73d1162181b5423c645b"
+        }
+      }
+    },
+    "patches": {
+      "path": "rust-compiler/patches",
+      "note": "The git tree of rust-lang/rust 1.99.1 with the patches applied (patches/series.lock), which patches.sh apply checks.",
+      "patchedSourceTree": "71a283d46abc87721dbb886a5f3740e14006fe81"
+    },
+    "cargoLocks": {
+      "note": "SHA-256 of every Cargo.lock bootstrap builds with, in the patched tree. Bootstrap runs Cargo with --locked (build.locked-deps), and check-after refuses any crate in the build's own CARGO_HOME that these do not record.",
+      "Cargo.lock": "05242eddcaf6a6be50686454a45a64d5bcfa7d94551cd2df498bbed31d3dc344",
+      "library/Cargo.lock": "53d9ccff0c906de434b65af90d5c30063894b940fc839261f1fb06ef2e69e3d3",
+      "compiler/rustc_codegen_cranelift/Cargo.lock": "037c1980822d26ca50a2a7797229a6462e6683f3fe5a3e20db0e8a63050b2f95",
+      "src/bootstrap/Cargo.lock": "37c7172844e7d8c4823106cd95a808a045dcc746f08616b773bccc153294ad08"
+    },
+    "bootstrap": {
+      "note": "The configurations are pinned by project.trees. These are the command-line overrides the scripts add; <rc> is the build's rust-compiler directory, <rustup> rustup's 1.99.1 sysroot.",
+      "overrides": {
+        "build-stage1.sh": [],
+        "build-sysroot.sh": [
+          "--set target.wasm32-wasip1.wasi-root=/tmp/code-playpad-rust-1.99.1/wasi-root"
+        ],
+        "build-rustc-wasm.sh": [
+          "--set target.wasm32-wasip1.wasi-root=/tmp/code-playpad-rust-1.99.1/wasi-root-host",
+          "--set target.wasm32-wasip1.linker=/tmp/code-playpad-rust-1.99.1/rust-lld"
+        ]
+      },
+      "fixedPaths": "Bootstrap puts the wasi-root and linker paths into RUSTFLAGS, which Cargo hashes into file names: they are links under /tmp/code-playpad-rust-1.99.1, the same on every machine. The translator is linked into the clone as playpad-translator (patches.sh), so Cargo hashes its path relative to the workspace (runtime discussion §17)."
+    },
+    "downloads": [
+      {
+        "path": "2026-08-20/cargo-1.98.0-aarch64-apple-darwin.tar.xz",
+        "url": "https://static.rust-lang.org/dist/2026-08-20/cargo-1.98.0-aarch64-apple-darwin.tar.xz",
+        "bytes": 8894708,
+        "sha256": "2c2a8bbf3cba4353c0ca2cf1ba8280603f3ca82ceebb538fee4a1a987147f743"
+      },
+      {
+        "path": "2026-08-20/rust-std-1.98.0-aarch64-apple-darwin.tar.xz",
+        "url": "https://static.rust-lang.org/dist/2026-08-20/rust-std-1.98.0-aarch64-apple-darwin.tar.xz",
+        "bytes": 29740736,
+        "sha256": "48c05269ed36fb5f0a8438065156891fe59fcb868d90cfed9b7209540d54b2ce"
+      },
+      {
+        "path": "2026-08-20/rustc-1.98.0-aarch64-apple-darwin.tar.xz",
+        "url": "https://static.rust-lang.org/dist/2026-08-20/rustc-1.98.0-aarch64-apple-darwin.tar.xz",
+        "bytes": 49401680,
+        "sha256": "287edbc2e285b9c23ef7b085413b90cb8539909eda9c4b49f2a55ec0b52819d4"
+      },
+      {
+        "path": "llvm-58cf8f9c35b355199727627d07ae34a4e2846d67-false/rust-dev-1.99.1-aarch64-apple-darwin.tar.xz",
+        "url": "https://ci-artifacts.rust-lang.org/rustc-builds/58cf8f9c35b355199727627d07ae34a4e2846d67/rust-dev-1.99.1-aarch64-apple-darwin.tar.xz",
+        "bytes": 54354760,
+        "sha256": "baadbed081bfd274c293402a4d383f4ba862e9b64bddeb4c187a6c13f6e74b22"
+      }
+    ],
+    "hostToolchain": {
+      "note": "rustup's 1.99.1 (the oracle's toolchain) is also a build input: its rust-lld 23.1.1 links rustc.wasm with its self-contained crt and libc, WASI SDK 33's wasi-libc (build-rustc-wasm.sh).",
+      "toolchain": "1.99.1-aarch64-apple-darwin",
+      "version": "rustc 1.99.1 (58cf8f9c3 2026-10-13)\nbinary: rustc\ncommit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67\ncommit-date: 2026-10-13\nhost: aarch64-apple-darwin\nrelease: 1.99.1\nLLVM version: 23.1.1",
+      "files": {
+        "lib/rustlib/aarch64-apple-darwin/bin/rust-lld": "be0baf1c8913d528772846c3775cc8e4fb8e585a0b8d5d7290c6bb0984ddc64f",
+        "lib/rustlib/wasm32-wasip1/lib/self-contained/crt1-command.o": "d97a7840560d165783422a81fb2620d6dc821ac58b74f0da20dc1a9465788ea5",
+        "lib/rustlib/wasm32-wasip1/lib/self-contained/crt1-reactor.o": "c0ce69c600d2bf8cd170da94e95e1755236541d596b3471e15a798f24afebe25",
+        "lib/rustlib/wasm32-wasip1/lib/self-contained/libc.a": "5d8ba34d8c6fd0ac59e0efe37241143887f8f232864bbeacc4181ae739f63371",
+        "lib/rustlib/wasm32-wasip1/lib/self-contained/libunwind.a": "6351f2983b7dd2972eceb538ac2acbe23894e31799f0ac286930e4f20a4ca647"
+      }
+    },
+    "programLibrary": {
+      "provider": "wasi-sdk-25+pthread-stub",
+      "package": "@code-playpad/cpp-toolchain@1.0.0",
+      "note": "The programs' sysroot: WASI SDK 25's crt and libc from the package (integrity checked by fetch-cpp-toolchain.sh), with the pthread stub (rust-compiler/stubs/pthread.rs) appended to libc.a by the CI LLVM's llvm-ar (build-sysroot.sh).",
+      "sdk25": {
+        "libc.a": "9f4b12a46bf74a9a5772e2483e045b31fe1f3c2522dff24639ec30e773d011f7",
+        "crt1-command.o": "66d963bdb38ef2ea2782d5302e5e04a57c1ef4e0a6ca65b9f97e21e38ff19a89",
+        "crt1-reactor.o": "86deb36e05c885b849bf338eaa7acd65a6532beb9a44ab10e32038ee7241a398"
+      }
+    },
+    "linker": {
+      "package": "@code-playpad/cpp-toolchain@1.0.0",
+      "note": "LLD 20.1.2, not repackaged; its files are pinned in assets.lock.json."
+    },
+    "tools": {
+      "note": "required must match exactly; the others are recorded, and a difference is reported but not refused (a CI runner differs).",
+      "required": [
+        "zlib"
+      ],
+      "recorded": {
+        "zlib": "1.3.1-470d3a2",
+        "node": "v22.20.0",
+        "git": "git version 2.54.0 (Apple Git-157)",
+        "python3": "Python 3.9.6",
+        "cc": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+        "macOS": "27.2 (26B123)",
+        "xcodeSdk": "27.2"
+      }
+    },
+    "environment": {
+      "note": "clean-build.sh runs every step under env -i with only these variables; <dir> is the build directory.",
+      "variables": [
+        "HOME",
+        "PATH",
+        "RUSTUP_HOME",
+        "RUSTUP_AUTO_INSTALL=0",
+        "CARGO_HOME=<dir>/cargo-home",
+        "GIT_CONFIG_GLOBAL=/dev/null",
+        "GIT_CONFIG_NOSYSTEM=1",
+        "LANG=C",
+        "LC_ALL=C",
+        "TZ=UTC"
+      ],
+      "refused": "^(RUSTFLAGS.*|RUSTDOCFLAGS.*|CARGO_ENCODED_.*|CARGO_BUILD_.*|CARGO_TARGET_.*|CARGO_PROFILE_.*|RUSTC|RUSTC_.*|CC|CXX|AR|CC_.*|CXX_.*|AR_.*|CFLAGS.*|CXXFLAGS.*|CPPFLAGS.*|LDFLAGS.*|MACOSX_DEPLOYMENT_TARGET|SDKROOT|WASI_SDK_PATH)$"
+    }
+  },
+  "assets": {
+    "id": "rust-1.99.1-c1",
+    "package": "@code-playpad/toolchain-for-rust@0.1.0",
+    "status": "Milestone C: built from toolchains/rust/inputs.lock.json by rust-compiler/scripts/clean-build.sh, and packaged by rust-compiler/browser/package.mjs.",
+    "description": "An experimental browser compiler for Rust, based on rustc 1.99.1. Not affiliated with or endorsed by the Rust Project or the Rust Foundation.",
+    "assets": {
+      "rustc.wasm.gz": {
+        "bytes": 18686722,
+        "sha256": "00514658303228f1e1c5172b3f54c6f49e47642dfb80b310b79a583e755600d8",
+        "decoded": {
+          "name": "rustc.wasm",
+          "bytes": 86284618,
+          "sha256": "2031d4a183934def36c52eaf2ba51b9005558b22cf1bfd392c12c327cce86221"
+        }
+      },
+      "sysroot.tar.gz": {
+        "bytes": 31557345,
+        "sha256": "8226ee553c56913ced3eb2d4d913ab88764af01aeb067d7a04a08a319ade99ed",
+        "decoded": {
+          "name": "sysroot.tar",
+          "bytes": 94182400,
+          "sha256": "62c1c110907a7bff9ccbca0be38ce878ca4b7f49e5652d1ce6bfc08796326e26"
+        }
+      }
+    },
+    "libraryProvider": "wasi-sdk-25+pthread-stub",
+    "linker": {
+      "package": "@code-playpad/cpp-toolchain@1.0.0",
+      "assets": {
+        "lld.wasm": {
+          "bytes": 23228304,
+          "sha256": "55ffbe1366525c1b55b65140630e0ca00ff47eae7acfdee6a15b46e738800ec7"
+        },
+        "lld.js": {
+          "bytes": 71711,
+          "sha256": "2da4b0a04b6953bdc4869137631abd11ea7eb5a667fbd19c4ff6d68d56f302bb"
+        }
+      }
+    }
+  }
+}

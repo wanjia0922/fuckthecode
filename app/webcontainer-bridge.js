@@ -44,6 +44,16 @@
     return commandsPromise;
   }
 
+  // 点运行前先把未保存的编辑器落盘。不保存的话工作区句柄里读到的还是旧文件，
+  // 新加的 print(...) 不会被执行（用户不会在每次运行时先按 Ctrl+S）。
+  async function saveAllEditors() {
+    try {
+      var c = await getCommands();
+      await c.executeCommand('workbench.action.files.saveAll');
+    } catch (e) { /* 没有编辑器/无权限时忽略 */ }
+    await wait(350);
+  }
+
   function ensureStyle() {
     if (document.getElementById(STYLE_ID)) return;
     var s = document.createElement('style');
@@ -163,7 +173,7 @@
     var detail = desc ? (desc.textContent || '').trim() : '';
     var fileNames = [name, resource, detail];
     var runnable = !!tab && fileNames.some(function (s) {
-      return /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|mbt)$/i.test(s) || /^Untitled-\d+$/.test(s);
+      return /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|mbt|py|go|rs)$/i.test(s) || /^Untitled-\d+$/.test(s);
     });
 
     // 非 JS/TS 文件、没有Editor actions、或者切到别的编辑器组时，清掉旧按钮。
@@ -476,6 +486,8 @@
       return;
     }
     try {
+      // 先保存未落盘的编辑器改动，否则 scan/syncTo 读到的目录句柄还是旧内容。
+      await saveAllEditors();
       // 先扫工作区（只读 IDB，不依赖 WC）。保留 readActiveCode 在前，让
       // showTerminal 的 open() 先完成 iframe 握手，避免 boot 竞争卡死。
       var sync = window.FTCWorkspaceSync;
@@ -500,17 +512,22 @@
         await installDepsIfNeeded(wcInst, info.tree);
         log('$ ' + plan.label + '\n');
         var wexit = 0;
-        if (plan.kind === 'moonbit') {
-          // 浏览器内编译执行，WebContainer 里没有 moon 可执行文件。
+        if (plan.kind === 'moonbit' || plan.kind === 'python' || plan.kind === 'go' || plan.kind === 'rust') {
+          // 浏览器内执行：MoonBit 用 moonpad 编译器，Python 用 Pyodide。
+          // WebContainer 里没有 moon/python 可执行文件，命令由终端桥转到顶层 worker。
+          var kindLabel = plan.kind === 'python' ? 'Python'
+            : plan.kind === 'go' ? 'Go' : plan.kind === 'rust' ? 'Rust' : 'MoonBit';
           var mt = termApi();
           if (!mt || typeof mt.runAndCapture !== 'function') {
-            log('✗ 终端桥未就绪，无法运行 MoonBit。\n');
+            log('✗ 终端桥未就绪，无法运行 ' + kindLabel + '。\n');
             window.__ftcWcLastError = 'terminal bridge unavailable';
             return;
           }
+          // 终端捕获模式下输出仍会实时写屏（和 node 一样边跑边出），这里不再
+          // 二次打印；只同步 lastOutput / 退出码。提示符由 finally 统一落。
           var mout = await mt.runAndCapture(plan.label);
-          log(mout);
-          window.__ftcWcLastExit = 0;
+          lastOutput += mout;
+          window.__ftcWcLastExit = typeof mt.lastExitCode === 'number' ? mt.lastExitCode : 0;
           window.__ftcWcLastOutput = lastOutput;
           return;
         }
@@ -572,8 +589,9 @@
           window.__ftcWcLastError = 'terminal bridge unavailable';
           return;
         }
-        log(await mbtTerm.runAndCapture('moon-run ' + mbtName));
-        window.__ftcWcLastExit = 0;
+        var mbtOut = await mbtTerm.runAndCapture('moon-run ' + mbtName);
+        lastOutput += mbtOut;
+        window.__ftcWcLastExit = typeof mbtTerm.lastExitCode === 'number' ? mbtTerm.lastExitCode : 0;
         window.__ftcWcLastOutput = lastOutput;
         return;
       }

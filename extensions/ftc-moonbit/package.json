@@ -1,15 +1,38 @@
 {
   "name": "moonbit-runtime",
   "displayName": "FTC MoonBit / WASI",
-  "description": "在浏览器内直接编译运行 MoonBit .mbt 源码，也支持 WASI wasm 运行",
-  "version": "1.0.0",
+  "description": "MoonBit 语言支持（官方 0.2.0 TextMate 语法 + 编译器诊断）与浏览器内编译运行",
+  "version": "1.1.0",
   "publisher": "ftc-lang",
   "engines": { "vscode": "^1.80.0" },
   "browser": "./dist/web/extension.js",
-  "activationEvents": ["onStartupFinished", "onCommand:ftc.moonbit.help"],
+  "activationEvents": [
+    "onStartupFinished",
+    "onLanguage:moonbit",
+    "onCommand:ftc.moonbit.help",
+    "onCommand:ftc.moonbit.check",
+    "onCommand:ftc.moonbit.run"
+  ],
   "contributes": {
+    "languages": [
+      {
+        "id": "moonbit",
+        "aliases": ["MoonBit", "moonbit"],
+        "extensions": [".mbt", ".moon"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "moonbit",
+        "scopeName": "source.moonbit",
+        "path": "./syntaxes/moonbit.tmLanguage.json"
+      }
+    ],
     "commands": [
-      { "command": "ftc.moonbit.help", "title": "FTC MoonBit: How to run" }
+      { "command": "ftc.moonbit.help", "title": "FTC MoonBit: How to run" },
+      { "command": "ftc.moonbit.check", "title": "FTC MoonBit: Check diagnostics" },
+      { "command": "ftc.moonbit.run", "title": "FTC MoonBit: Run current file" }
     ]
   }
 }

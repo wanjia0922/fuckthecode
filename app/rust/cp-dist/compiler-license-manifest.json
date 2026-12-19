@@ -1,0 +1,233 @@
+{
+  "auditDate": "2026-10-27",
+  "releaseApproved": true,
+  "releaseApproval": {
+    "by": "owner",
+    "date": "2026-10-30",
+    "scope": "C/C++ only: code-playpad-cpp-20.1.2-emscripten-4.0.6-r1 and its notice companions, published as @code-playpad/cpp-toolchain."
+  },
+  "scope": "Verified notice evidence. C/C++ clearance is scoped to the pinned rebuilt artifact set. Historical browsercc binaries are superseded, not retroactively cleared.",
+  "blockers": [],
+  "sourceRevisions": {
+    "browsercc": "86168bacf0fe7c662e3e65a2e3006ceb159cd0dc",
+    "llvm20": "58df0ef89dd64126512e4ee27b4ac3fd8ddf6247",
+    "wasiSdk25Llvm": "ab4b5a2db582958af1ee308a790cfdb42bd24720",
+    "wasiSdk25Libc": "574b88da481569b65a237cb80daf9a2d5aeaf82d",
+    "cppEmscripten": "1ddaae4d2d6dfbb678ecc193bc988820d1fc4633",
+    "cppEmsdk": "24fc909c0da13ef641d5ae75e89b5a97f25e37aa",
+    "cppSdkBuild": "14767574a5c37ff9526a253a65ddbe0811cb3667"
+  },
+  "files": [
+    {
+      "file": "browsercc-LICENSE",
+      "source": "https://registry.npmjs.org/browsercc/-/browsercc-0.1.1.tgz#package/LICENSE",
+      "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+    },
+    {
+      "file": "cpp-rebuild/THIRD-PARTY-NOTICES.txt",
+      "source": "Generated from the immutable source URLs recorded in cpp-rebuild/source-notice-inventory.json and toolchains/cpp/inputs.lock.json",
+      "sha256": "f66467b0faab2713c92192fd91dcabe3430953fc1f63a18f63d371b722983b49"
+    },
+    {
+      "file": "cpp-rebuild/provenance.json",
+      "source": "Generated from the immutable source URLs recorded in cpp-rebuild/source-notice-inventory.json and toolchains/cpp/inputs.lock.json",
+      "sha256": "c9a6c08e447d8f9793767dd34488edeff2f1e6462882277b37f21be808ea02bc"
+    },
+    {
+      "file": "cpp-rebuild/source-notice-inventory.json",
+      "source": "Generated from the immutable source URLs recorded in cpp-rebuild/source-notice-inventory.json and toolchains/cpp/inputs.lock.json",
+      "sha256": "76995da24bac086bf31825cbbcbdcd4dec39a9db7ebb240240b8fa6a6b1f1df6"
+    },
+    {
+      "file": "llvm-20.1.2/clang-LICENSE.TXT",
+      "source": "https://raw.githubusercontent.com/llvm/llvm-project/58df0ef89dd64126512e4ee27b4ac3fd8ddf6247/clang/LICENSE.TXT",
+      "sha256": "ebcd9bbf783a73d05c53ba4d586b8d5813dcdf3bbec50265860ccc885e606f47"
+    },
+    {
+      "file": "llvm-20.1.2/lld-LICENSE.TXT",
+      "source": "https://raw.githubusercontent.com/llvm/llvm-project/58df0ef89dd64126512e4ee27b4ac3fd8ddf6247/lld/LICENSE.TXT",
+      "sha256": "f7891568956e34643eb6a0db1462db30820d40d7266e2a78063f2fe233ece5a0"
+    },
+    {
+      "file": "llvm-20.1.2/llvm-LICENSE.TXT",
+      "source": "https://raw.githubusercontent.com/llvm/llvm-project/58df0ef89dd64126512e4ee27b4ac3fd8ddf6247/llvm/LICENSE.TXT",
+      "sha256": "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee"
+    },
+    {
+      "file": "wasi-sdk-25-llvm/compiler-rt-LICENSE.TXT",
+      "source": "https://raw.githubusercontent.com/llvm/llvm-project/ab4b5a2db582958af1ee308a790cfdb42bd24720/compiler-rt/LICENSE.TXT",
+      "sha256": "1a8f1058753f1ba890de984e48f0242a3a5c29a6a8f2ed9fd813f36985387e8d"
+    },
+    {
+      "file": "wasi-sdk-25-llvm/libcxx-LICENSE.TXT",
+      "source": "https://raw.githubusercontent.com/llvm/llvm-project/ab4b5a2db582958af1ee308a790cfdb42bd24720/libcxx/LICENSE.TXT",
+      "sha256": "539dd7aed86e8a4f12cbdd0e6c50c189c7d74847e4fecc64ce2c6ee3a01da38b"
+    },
+    {
+      "file": "wasi-sdk-25-llvm/libcxxabi-LICENSE.TXT",
+      "source": "https://raw.githubusercontent.com/llvm/llvm-project/ab4b5a2db582958af1ee308a790cfdb42bd24720/libcxxabi/LICENSE.TXT",
+      "sha256": "e2b35be49f7284a45b7baca8fc7b3ab7440e7902392b2528a457816b5bb2a15c"
+    },
+    {
+      "file": "wasi-sdk-25/LICENSE",
+      "source": "https://raw.githubusercontent.com/WebAssembly/wasi-libc/574b88da481569b65a237cb80daf9a2d5aeaf82d/LICENSE",
+      "sha256": "2711a8b5a5cdfef0e639f96c1aca12ae23d7d64a02d0507f1bdf14d2b27bbc3a"
+    },
+    {
+      "file": "wasi-sdk-25/LICENSE-APACHE",
+      "source": "https://raw.githubusercontent.com/WebAssembly/wasi-libc/574b88da481569b65a237cb80daf9a2d5aeaf82d/LICENSE-APACHE",
+      "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+    },
+    {
+      "file": "wasi-sdk-25/LICENSE-APACHE-LLVM",
+      "source": "https://raw.githubusercontent.com/WebAssembly/wasi-libc/574b88da481569b65a237cb80daf9a2d5aeaf82d/LICENSE-APACHE-LLVM",
+      "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5"
+    },
+    {
+      "file": "wasi-sdk-25/LICENSE-MIT",
+      "source": "https://raw.githubusercontent.com/WebAssembly/wasi-libc/574b88da481569b65a237cb80daf9a2d5aeaf82d/LICENSE-MIT",
+      "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+    },
+    {
+      "file": "wasi-sdk-25/dlmalloc--src--malloc.NOTICE.txt",
+      "source": "https://raw.githubusercontent.com/WebAssembly/wasi-libc/574b88da481569b65a237cb80daf9a2d5aeaf82d/dlmalloc/src/malloc.c",
+      "sha256": "f75194bd249c169a7932268424558483eb1bde1ebab206ce1f23205f303ce2c2",
+      "excerpt": "First 7 source lines (dlmalloc) or first 6 lines (emmalloc); attribution/license header only."
+    },
+    {
+      "file": "wasi-sdk-25/emmalloc--emmalloc.NOTICE.txt",
+      "source": "https://raw.githubusercontent.com/WebAssembly/wasi-libc/574b88da481569b65a237cb80daf9a2d5aeaf82d/emmalloc/emmalloc.c",
+      "sha256": "37dd8253d6f7051a15a798cdf052d306e1fda986a449b035930607d1569a0373",
+      "excerpt": "First 7 source lines (dlmalloc) or first 6 lines (emmalloc); attribution/license header only."
+    },
+    {
+      "file": "wasi-sdk-25/fts--musl-fts--COPYING",
+      "source": "https://raw.githubusercontent.com/WebAssembly/wasi-libc/574b88da481569b65a237cb80daf9a2d5aeaf82d/fts/musl-fts/COPYING",
+      "sha256": "55af87e4017668f54467a3380e7ebbac5e672d8c763bfe95e6fc882a6fdc4046"
+    },
+    {
+      "file": "wasi-sdk-25/libc-bottom-half--cloudlibc--LICENSE",
+      "source": "https://raw.githubusercontent.com/WebAssembly/wasi-libc/574b88da481569b65a237cb80daf9a2d5aeaf82d/libc-bottom-half/cloudlibc/LICENSE",
+      "sha256": "c8b789cf5a746611e6300a0cc7750dbf92b61912a709d04e639245f7290656d0"
+    },
+    {
+      "file": "wasi-sdk-25/libc-top-half--musl--COPYRIGHT",
+      "source": "https://raw.githubusercontent.com/WebAssembly/wasi-libc/574b88da481569b65a237cb80daf9a2d5aeaf82d/libc-top-half/musl/COPYRIGHT",
+      "sha256": "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af"
+    },
+    {
+      "file": "wasi-sdk-25/tools--wasi-headers--LICENSE",
+      "source": "https://raw.githubusercontent.com/WebAssembly/wasi-libc/574b88da481569b65a237cb80daf9a2d5aeaf82d/tools/wasi-headers/LICENSE",
+      "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5"
+    },
+    {
+      "file": "weblings-LICENSE",
+      "source": "https://raw.githubusercontent.com/AngelOnFira/weblings/d0cd7a9f3af7d8249b3948ac0e19d2afc0d01633/LICENSE",
+      "sha256": "bcba9b4483221536f2217cc584da9a487e396c9e4a33f21ba1e08de6cfa16801"
+    }
+  ],
+  "artifacts": [
+    {
+      "file": "cpp/clang.js",
+      "bytes": 74300,
+      "sha256": "b437a648812aabd1cc87cba4a7268e2f53ab94a9071a854ba983dd62328dc30c"
+    },
+    {
+      "file": "cpp/clang.wasm",
+      "bytes": 42578038,
+      "sha256": "534571fd4f9136c85d3e25a395cc31983ec3cbd41012e3928b45879a518718fa"
+    },
+    {
+      "file": "cpp/lld.js",
+      "bytes": 71711,
+      "sha256": "2da4b0a04b6953bdc4869137631abd11ea7eb5a667fbd19c4ff6d68d56f302bb"
+    },
+    {
+      "file": "cpp/lld.wasm",
+      "bytes": 23228304,
+      "sha256": "55ffbe1366525c1b55b65140630e0ca00ff47eae7acfdee6a15b46e738800ec7"
+    },
+    {
+      "file": "cpp/sysroot.tar",
+      "bytes": 29009920,
+      "sha256": "a0d92a9fc1dccc2c181ae6812b6c169de3dad851ee4d4e796d15940776648ac5"
+    }
+  ],
+  "cppSysrootFileCount": 1519,
+  "cppSysrootStandaloneNotices": [
+    "share/licenses/code-playpad-cpp/THIRD-PARTY-NOTICES.txt",
+    "share/licenses/code-playpad-cpp/MODIFICATIONS.md",
+    "share/licenses/code-playpad-cpp/inputs.lock.json"
+  ],
+  "toolchains": {
+    "cpp": {
+      "id": "code-playpad-cpp-20.1.2-emscripten-4.0.6-r1",
+      "licenseReviewComplete": true,
+      "blockers": [],
+      "scope": "Only the rebuilt hashes in toolchains/cpp/assets.lock.json, distributed with their notice/provenance companions. Hosting and physical-device gates are separate.",
+      "provenance": "third-party/compiler/cpp-rebuild/provenance.json"
+    },
+    "csharp": {
+      "id": "code-playpad-csharp-roslyn-5.0.0-dotnet-10.0.14-r1",
+      "licenseReviewComplete": true,
+      "blockers": [],
+      "scope": "Only the hashes in toolchains/csharp/assets.lock.json, distributed with third-party/csharp notices.",
+      "notices": "third-party/csharp/manifest.json",
+      "approval": {
+        "by": "owner",
+        "date": "2026-11-01",
+        "scope": "Publishing @code-playpad/csharp-toolchain@0.1.0 under this name. Approved before Codex re-reviewed its fixes; not legal clearance.",
+        "inputsLock": "47c4db2791a9ae40ae27e84686a010d303bb0d72c875bffcb5e5ec369fdfa9f0",
+        "assetsLock": "42a57a9d238890df93a49cb5cf1278456f964b1567a6dafbd927239dafecd6a5",
+        "noticeManifest": "fab06609ef92c3b7c7a5ba8b193631c77d18a6afbc04c428bcea6c306cfc37b2"
+      }
+    },
+    "rust": {
+      "id": "rust-1.99.1-c1",
+      "licenseReviewComplete": true,
+      "blockers": [],
+      "scope": "Only the hashes in toolchains/rust/assets.lock.json (rust-1.99.1-c1, two identical clean builds from toolchains/rust/inputs.lock.json), distributed as @code-playpad/toolchain-for-rust 0.1.0 with third-party/rust notices. An experimental browser compiler for Rust, based on rustc 1.99.1; not affiliated with or endorsed by the Rust Project or the Rust Foundation.",
+      "notices": "third-party/rust/manifest.json",
+      "approval": {
+        "by": "owner",
+        "date": "2026-11-10",
+        "scope": "The license inventory of rust-1.99.1-c1 (third-party/rust: README.md, inventory.json, manifest.json), cross-checked against upstream generate-copyright, for @code-playpad/toolchain-for-rust@0.1.0. ruzstd ships without a copyright line, by the owner's decision. Publishing and registration still wait for the owner's go-ahead at milestone E. Not legal clearance.",
+        "inputsLock": "5dd14f8625aaca96d214a821a95d4d900c3d1b171b017de2a2893df7af879588",
+        "assetsLock": "8b0a4c74ea54284d51f17927426046421188a2f4c81dbb71851c098118526fca",
+        "noticeManifest": "d848bc480bbfdfd7a28df789d0458da1eff796ef26a4741ac617b3235915d8e6"
+      }
+    }
+  },
+  "supersededArtifacts": [
+    {
+      "file": "cpp/clang.js",
+      "bytes": 74193,
+      "sha256": "27aeadfcdb71f37fdeb6f1ca339de913ef9e2fdd1fd53c238a5decf635d9b129"
+    },
+    {
+      "file": "cpp/clang.wasm",
+      "bytes": 42553880,
+      "sha256": "d574339640a9764544f405d4b5ae79ef7d05e49725b416fba74f5b15c00f8ee5"
+    },
+    {
+      "file": "cpp/lld.js",
+      "bytes": 71604,
+      "sha256": "b5054c24942687c744adbadcd549073ce3ecaf69b9fed5fa85a20c046751c1bf"
+    },
+    {
+      "file": "cpp/lld.wasm",
+      "bytes": 23202572,
+      "sha256": "810bb3be4eec8ad6bae60ceb7355c07bf7de8a54b5c8acb4d7a80613bd43c4bf"
+    },
+    {
+      "file": "cpp/sysroot.tar",
+      "bytes": 28620800,
+      "sha256": "dbed83f93f0fa695f36041b82a95a8cd78f106a3f49d9cd860e57ae1ac823318"
+    },
+    {
+      "file": "browsercc-0.1.1.tgz",
+      "bytes": 39898121,
+      "sha256": "a937c2588bef53124ebcb4909248393fdf4b08c9baec254d071a6bf1d3b57d9a"
+    }
+  ]
+}

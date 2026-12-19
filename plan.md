@@ -220,3 +220,15 @@ type: `ping` / `run` / `runCapture` / `write` / `stream` / `report`。扩展主�
 - **扩展 bundle**：标准 VSIX 结构（`browser` 入口），走现有 `extensions/` 本地扫描 + `additionalBuiltinExtensions` 注册，也能从远程 gallery 下载 VSIX 安装。bundle 只含消息协议代码，体积小。
 - **运行时资产**（Pyodide wasm/zip 13MB、MoonBit wasm）：不进扩展 bundle，由宿主站点同源托管（`web/pyodide/`、`web/moonbit/`），扩展用运行时配置的 assetBase URL `fetch` 加载。这样远程安装的扩展也能用宿主资产，且资产按需缓存不 precache。
 - **Worker**：扩展在自身 Worker 里 `new Worker(assetBase + 'python-worker.js', {type:'module'})` 起语言运行时，同源可达。
+
+---
+
+# MoonBit Web 扩展：按官网 moonpad-monaco 0.2.0 实现（2026-12-18）
+
+- [x] 官方 `source.moonbit` TextMate 语法 + 语言配置，经 `contributes.grammars/languages` 由 workbench 原生加载
+- [x] 编译器诊断（`DiagnosticCollection`）：扩展经 BroadcastChannel `moonbitCheck` → 顶层桥 → `moonbit-worker.js` → `MoonCompiler.check()`，保存时与 `FTC MoonBit: Check diagnostics` 触发
+- [x] 运行命令 `FTC MoonBit: Run current file` 复用现有终端 `moon <file>` 链路并回刷诊断
+- [x] 重建 `app/moonbit/moonpad-compiler.js`（18.0MB），`SW_SALT` 升级 `v91-moonbit-web-ext`
+- [x] 新增回归 `verify-moonbit-extension.cjs` 10/10 PASS，现有 MoonBit / Python / 终端回归全 PASS
+
+说明：官网 0.2.0 已移除独立 LSP Worker，仅提供 TextMate 高亮、编译器诊断与值追踪；本实现对齐该形态，不做闭源 `@moonbit/analyzer` LSP 桥。

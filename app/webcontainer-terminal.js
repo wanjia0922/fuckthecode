@@ -23,6 +23,10 @@
   var history = [];
   var historyIdx = 0;
   var busy = false;
+  // runAndCapture（运行按钮）期间为 true：输出照常实时写屏，但不落提示符，
+  // 由调用方（webcontainer-bridge）在结束时统一落一个提示符，和 node 路径一致。
+  var quietRun = false;
+  var lastExitCode = 0;
   var disposed = false;
   var runningProcesses = []; // 长驻服务进程（npm run dev 等），供 Ctrl+C 终止
   var attachedProcess = null; // 当前占用终端的前台长驻进程；运行期间不接输入
@@ -51,6 +55,23 @@
   function getCommands() {
     return import('/vscode/out/vs/workbench/workbench.web.main.internal.js')
       .then(function (m) { return m.commands; });
+  }
+
+  // 运行/同步前先把编辑器里未保存的改动落盘。不保存的话目录句柄里还是旧文件，
+  // 新加的 print(...) 不会出现在输出里（用户点运行按钮前通常不会手按 Ctrl+S）。
+  function saveAllEditors() {
+    return getCommands().then(function (c) {
+      return c.executeCommand('workbench.action.files.saveAll');
+    }).catch(function () {}).then(function () { return wait(350); });
+  }
+
+  // 保存后把工作区最新内容差量写进容器（无工作区的测试场景直接忽略）。
+  function syncWorkspaceFresh(inst) {
+    return saveAllEditors().then(function () {
+      var sync = window.FTCWorkspaceSync;
+      if (!inst || !inst.fs || !sync || typeof sync.syncChanged !== 'function') return null;
+      return sync.syncChanged(inst).catch(function () { return null; });
+    });
   }
 
   function loadXterm() {
@@ -337,7 +358,7 @@
   }
 
   function prompt() {
-    if (!term || attachedProcess || activeSink) return;
+    if (!term || attachedProcess || activeSink || quietRun) return;
     if (!atLineStart) write('\r\n');
     write(promptText());
     inputLine = '';
@@ -455,10 +476,18 @@
         // 刚刚有选区：xterm 已处理复制并清了选区，别当成中断。
         if (copyRecentSelection()) return;
         if (copySelection()) return;
+        var killed = false;
         if (runningProcesses.length) {
           runningProcesses.forEach(function (p) { try { p.kill(); } catch (e) {} });
           runningProcesses = [];
           clearServerHint();
+          killed = true;
+        }
+        // 浏览器内语言运行时（Pyodide / MoonBit Worker）没有系统进程可 kill，
+        // 走桥接中断：Pyodide 用 interruptBuffer 抛 KeyboardInterrupt，MoonBit 重建 Worker。
+        var br = window.__FTCExtensionTerminalBridge;
+        if (br && typeof br.abort === 'function') {
+          try { if (br.abort()) killed = true; } catch (e) {}
         }
         try { term.write('^C\r\n'); } catch (e) {}
       }
@@ -566,29 +595,44 @@
     });
   }
 
-  // 收集 cwd 下源码文件（.py / .mbt / .json / .txt），交给语言扩展注入运行时 FS。
+  // 收集容器里的文本/源码文件交给语言扩展注入运行时 FS。
+  // 对齐 Node 进程能看到的项目文件：从容器根遍历（不按 cwd 过滤），保留完整
+  // 相对路径，运行时再按 cwd 切目录，这样脚本里的相对路径 / ../ 都能解析。
   async function collectSourceFiles(inst, dir, lang) {
-    var ext = lang === 'moonbit' ? /\.(mbt|json|moon\.mod)$/ : /\.(py|json|txt|csv)$/;
+    var ext;
+    if (lang === 'moonbit') ext = /\.(mbt|json|moon\.mod)$/i;
+    else if (lang === 'go') ext = /\.(go|json|txt|md|ya?ml|toml|mod|sum)$/i;
+    else if (lang === 'rust') ext = /\.(rs|json|txt|md|ya?ml|toml)$/i;
+    else ext = /\.(py|pyi|json|txt|csv|tsv|md|ya?ml|toml|ini|cfg|conf|xml|html?|css|js|mjs|cjs|ts|tsx|jsx|vue|mbt|log|dat|env|sh|sql)$/i;
+    var MAX_FILES = 400;
+    var MAX_BYTES = 2 * 1024 * 1024;
     var out = {};
-    var root = fsPath(dir || '.');
+    var count = 0;
     async function walk(d, prefix) {
       var entries;
       try { entries = await inst.fs.readdir(d, { encoding: 'utf8', withFileTypes: true }); }
       catch (e) { return; }
       for (var i = 0; i < entries.length; i++) {
+        if (count >= MAX_FILES) return;
         var e = entries[i];
         var name = typeof e === 'string' ? e : e.name;
-        if (name === 'node_modules' || name === '.git' || name.charAt(0) === '.') continue;
+        if (name === 'node_modules' || name === '.git' || name === 'dist' || name === 'build' ||
+            name === '.vscode' || name === '.cache' || name.charAt(0) === '.') continue;
         var isDir = typeof e !== 'string' && e.isDirectory && e.isDirectory();
         var full = (d === '/' ? '' : d) + '/' + name;
         var rel = prefix ? prefix + '/' + name : name;
-        if (isDir) { await walk(full, rel); }
-        else if (ext.test(name) && Object.keys(out).length < 200) {
-          try { out[rel] = String(await inst.fs.readFile(full, 'utf8')); } catch (e2) {}
-        }
+        if (isDir) { await walk(full, rel); continue; }
+        if (!ext.test(name) && !/^(Makefile|Dockerfile|README|LICENSE)$/i.test(name)) continue;
+        try {
+          var text = await inst.fs.readFile(full, 'utf8');
+          if (typeof text !== 'string') continue;
+          if (text.length > MAX_BYTES) continue;
+          out[rel] = text;
+          count++;
+        } catch (e2) {}
       }
     }
-    await walk(root, '');
+    await walk('/', '');
     return out;
   }
 
@@ -720,7 +764,8 @@
     'basename', 'dirname', 'seq', 'date', 'whoami', 'uname', 'history', 'env',
     'watch', 'unwatch', 'pwd', 'ps', 'npm', 'node', 'npx',
     'ftc-sync', 'ftc-deps-save', 'ftc-deps-restore', 'ftc-deps-status',
-    'ftc-preview', 'python', 'python3', 'pip', 'pip3', 'moon', 'moon-run', 'moon-build', 'clear', 'help'];
+    'ftc-preview', 'python', 'python3', 'pip', 'pip3', 'moon', 'moon-run', 'moon-build',
+    'go', 'rustc', 'cargo', 'clear', 'help'];
   // 所有路径都从这里解析：绝对路径以 / 开头；其它相对当前 cwd。
   function resolvePath(value) {
     var p = String(value == null || value === '' ? '.' : value).trim();
@@ -1390,6 +1435,9 @@
       writeln('  moon <file.mbt>       直接编译并运行 MoonBit 源码（浏览器内）');
       writeln('  moon-run <file.mbt>   同上；也支持已编译的 .wasm');
       writeln('  moon-build            查看 MoonBit 编译/运行说明');
+      writeln('  go run <file.go>      运行 Go（Yaegi，浏览器内解释执行）');
+      writeln('  rustc <file.rs>       编译并运行 Rust（浏览器内 rustc 1.99.1）');
+      writeln('  cargo run             同上（编译并运行 main.rs）');
       writeln('  clear                 清屏');
       writeln('  Ctrl+L                清屏');
       writeln('  Ctrl+C / 右键         复制选中文本（无选区则中断）');
@@ -1428,6 +1476,7 @@
       if (cmd === 'ftc-sync') {
         var sync = window.FTCWorkspaceSync;
         if (!sync) { writeln('\x1b[31m工作区同步模块未加载\x1b[0m'); prompt(); return; }
+        await saveAllEditors();
         var info = await sync.syncTo(inst);
         if (!info) { writeln('\x1b[33m没有打开的工作区文件夹\x1b[0m'); prompt(); return; }
         writeln('\x1b[32m✓ 已同步 ' + info.files + ' 个文件：' + info.roots.join(', ') + '\x1b[0m');
@@ -1503,12 +1552,16 @@
       // Python / MoonBit 走扩展桥：把命令与当前 cwd 下的源码文件交给对应
       // Web 扩展（Pyodide / WASI），输出经 onChunk 流式写回同一个终端。
       if (cmd === 'python' || cmd === 'python3' || cmd === 'pip' || cmd === 'pip3' ||
-          cmd === 'moon' || cmd === 'moon-run' || cmd === 'moon-build') {
+          cmd === 'moon' || cmd === 'moon-run' || cmd === 'moon-build' ||
+          cmd === 'go' || cmd === 'rustc' || cmd === 'cargo') {
         var bridge = window.__FTCExtensionTerminalBridge;
         if (!bridge || typeof bridge.call !== 'function') {
           writeln('\x1b[31m' + cmd + '：语言扩展桥未加载\x1b[0m'); prompt(); return;
         }
-        var lang = (cmd === 'python' || cmd === 'python3' || cmd === 'pip' || cmd === 'pip3') ? 'python' : 'moonbit';
+        var lang = (cmd === 'python' || cmd === 'python3' || cmd === 'pip' || cmd === 'pip3') ? 'python'
+          : (cmd === 'go') ? 'go'
+          : (cmd === 'rustc' || cmd === 'cargo') ? 'rust'
+          : 'moonbit';
         if (cmd === 'moon-build') {
           writeln('MoonBit 源码不需要预先编译。直接运行：');
           writeln('  \x1b[1;33mmoon main.mbt\x1b[0m  或  \x1b[1;33mmoon-run main.mbt\x1b[0m');
@@ -1517,7 +1570,8 @@
         }
         var payload;
         var callType = lang + 'Run';
-        if (lang === 'python') {
+        await syncWorkspaceFresh(inst);
+        if (lang === 'python' || lang === 'go' || lang === 'rust') {
           payload = { line: line, files: await collectSourceFiles(inst, cwd, lang), cwd: cwd };
         } else {
           var moonArgs = args.slice();
@@ -1560,24 +1614,38 @@
                 writeln('\x1b[31m当前目录没有 .mbt 文件。用法：moon <file.mbt>\x1b[0m'); prompt(); return;
               }
               entryName = names.indexOf('main.mbt') >= 0 ? 'main.mbt' : names[0];
-              for (var ni = 0; ni < names.length && ni < 50; ni++) {
-                try {
-                  sources.push({ name: names[ni], content: String(await inst.fs.readFile(fsPath(names[ni]), 'utf8')) });
-                } catch (re) {}
-              }
+              // 浏览器内编译器按单文件包处理；只送入口文件，避免同目录下别的
+              // .mbt（比如故意写坏的 broken.mbt）把入口一起拖编译失败。
+              try {
+                sources.push({ name: entryName, content: String(await inst.fs.readFile(fsPath(entryName), 'utf8')) });
+              } catch (re) {}
             }
             payload = { files: sources, entry: entryName, cwd: cwd };
             callType = 'moonbitSourceRun';
           }
         }
-        var startedAt = Date.now();
+        lastExitCode = 0;
         try {
           var extResult = await bridge.call(callType, payload, function (chunk) { write(chunk); }, 180000);
-          if (extResult && extResult.error) writeln('\x1b[31m' + extResult.error + '\x1b[0m');
+          if (extResult && extResult.error) {
+            lastExitCode = 1;
+            writeln(extResult.error);
+          }
         } catch (ce) {
-          writeln('\x1b[31m' + cmd + ' 执行失败：' + ((ce && ce.message) || ce) + '\x1b[0m');
+          var emsg = String((ce && ce.message) || ce);
+          if (ce && ce.code === 'ABORTED') {
+            lastExitCode = 130;
+          } else if (emsg === '__MOONBIT_DIAGNOSED__') {
+            // MoonBit 诊断已由 worker 按编译器原文输出，这里不再重复。
+            lastExitCode = 1;
+          } else if (/KeyboardInterrupt/.test(emsg)) {
+            lastExitCode = 130;
+            writeln(emsg);
+          } else {
+            lastExitCode = 1;
+            writeln(emsg);
+          }
         }
-        write('\r\x1b[2K\x1b[2m[' + cmd + ' 完成 ' + ((Date.now() - startedAt) / 1000).toFixed(1) + 's]\x1b[0m\r\n');
         prompt();
         return;
       }
@@ -2162,17 +2230,26 @@
         // 首次 WebContainer.boot() 可能要几十秒；先就绪再接管输出，
         // 避免 boot 期间的日志混进 capture 或被扩展 15s 超时误判。
         await boot();
+        if (!term) { try { await open(); } catch (e) {} }
         var prev = window.__ftcCapture;
+        var prevQuiet = quietRun;
+        var prevBusy = busy;
         var buf = [];
         window.__ftcCapture = buf;
+        quietRun = true;
+        busy = true;
+        lastExitCode = 0;
         try {
           await execute(String(cmd == null ? '' : cmd));
         } finally {
+          quietRun = prevQuiet;
+          busy = prevBusy;
           if (prev === undefined) { try { delete window.__ftcCapture; } catch (e) { window.__ftcCapture = undefined; } }
           else window.__ftcCapture = prev;
         }
         return buf.join('');
       },
+      get lastExitCode() { return lastExitCode; },
       // 回归用：验证 Tab 补全命令与路径。
       complete: function () { return tabComplete(); },
       setLine: function (line, pos) {

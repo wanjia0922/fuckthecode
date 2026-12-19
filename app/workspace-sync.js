@@ -20,7 +20,10 @@
   var SKIP_DIRS = /^(node_modules|\.git|dist|build|out|\.vscode|\.cache|coverage|tmp|temp)$/i;
   var MAX_FILES = 400;
   var MAX_SIZE = 2 * 1024 * 1024; // 单文件 2MB 上限
-  var TEXT_EXT = /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|mbt|vue|svelte|json|md|txt|html|htm|css|scss|sass|less|styl|yml|yaml|xml|svg|sh|env|gitignore|npmrc|editorconfig|lock|cfg|conf|toml)$/i;
+  // 纯文本源码/配置白名单。脚本类扩展名（py/mbt/go/rs…）必须在此，否则
+  // ftc-sync 会把 main.py 这类入口文件过滤掉 —— 容器里没有脚本，python main.py
+  // 直接 open 失败（line 3 + 0.0s 秒退），但同步日志仍显示"已同步 N 个文件"，极具误导性。
+  var TEXT_EXT = /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx|mbt|py|rb|go|rs|java|c|cpp|cc|h|hpp|cs|php|swift|kt|kts|lua|pl|sql|r|vue|svelte|json|md|txt|csv|html|htm|css|scss|sass|less|styl|yml|yaml|xml|svg|sh|bash|env|gitignore|npmrc|editorconfig|lock|cfg|conf|toml|ini|properties)$/i;
   var treeCache = null;
   var lastSync = 0;
 
@@ -346,6 +349,54 @@
     }
     if (mbtEntry) {
       return { kind: 'moonbit', command: 'moon-run', args: [mbtEntry], label: 'moon-run ' + mbtEntry, entry: mbtEntry };
+    }
+
+    // Python 同样不需要 npm：浏览器内 Pyodide 跑 .py，终端 python 命令走桥。
+    var pyCandidates = ['main.py', 'src/main.py', 'index.py', 'app.py', 'src/app.py'];
+    var pyEntry = null;
+    for (var pi = 0; pi < pyCandidates.length && !pyEntry; pi++) {
+      var pp = pyCandidates[pi].split('/');
+      var pn = tree;
+      for (var pj = 0; pj < pp.length; pj++) {
+        pn = pn && pn[pp[pj]];
+        if (pn && pn.directory) pn = pn.directory;
+      }
+      if (pn && pn.file) pyEntry = pyCandidates[pi];
+    }
+    if (!pyEntry) {
+      for (var pyKey in tree) {
+        if (/\.py$/i.test(pyKey) && tree[pyKey] && tree[pyKey].file) { pyEntry = pyKey; break; }
+      }
+    }
+    if (pyEntry) {
+      return { kind: 'python', command: 'python', args: [pyEntry], label: 'python ' + pyEntry, entry: pyEntry };
+    }
+
+    // Go / Rust：浏览器内 wasm 运行时，不需要 npm。
+    function firstFile(t, candidates, fallbackExt) {
+      for (var i = 0; i < candidates.length; i++) {
+        var parts = candidates[i].split('/');
+        var node = t;
+        for (var j = 0; j < parts.length; j++) {
+          node = node && node[parts[j]];
+          if (node && node.directory) node = node.directory;
+        }
+        if (node && node.file) return candidates[i];
+      }
+      for (var key in t) {
+        if (fallbackExt.test(key) && t[key] && t[key].file) return key;
+      }
+      return null;
+    }
+    var goCandidates = ['main.go', 'cmd/main.go', 'src/main.go'];
+    var goEntry = firstFile(tree, goCandidates, /\.go$/i);
+    if (goEntry) {
+      return { kind: 'go', command: 'go', args: ['run', goEntry], label: 'go run ' + goEntry, entry: goEntry };
+    }
+    var rsCandidates = ['main.rs', 'src/main.rs', 'src/bin/main.rs'];
+    var rsEntry = firstFile(tree, rsCandidates, /\.rs$/i);
+    if (rsEntry) {
+      return { kind: 'rust', command: 'rustc', args: [rsEntry], label: 'rustc ' + rsEntry, entry: rsEntry };
     }
 
     // dev/start 里只有 node/tsx 且指向脚本 → 一次性程序，用 node 入口跑，
